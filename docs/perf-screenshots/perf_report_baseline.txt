@@ -1,0 +1,17 @@
+IronFront render capture harness
+days_advanced=2190 advance_ms=103157
+armies_alive=246 armies_in_vector=4066 units_alive=633 provinces=146 nations=30
+focus_province=92 armies_there=7 focus=(434,276) filter_fog=off spectator=on
+zoom lod avg_ms_per_frame frames samples
+1 lod4 4.681 6 213.6
+2 lod3 11.720 6 85.3
+3 lod2 16.886 6 59.2
+4 lod2 15.027 6 66.5
+5 lod1 29.137 6 34.3
+6 lod1 46.879 6 21.3
+7 lod0 63.381 6 15.8
+8 lod0 80.402 6 12.4
+9 lod0 110.175 6 9.1
+10 lod0 144.128 6 6.9
+11 lod0 159.296 6 6.3
+12 lod0 208.153 6 4.8

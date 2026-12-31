@@ -1762,6 +1762,356 @@ inline void draw_strategic_unit_badge(
     military::draw_unit_icon(r, strongest_type, ix, iy, graphics::Color{244, 236, 214, 255}, icon_scale);
 }
 
+// ============================================================================
+// Renderizado por lotes de unidades (batching estilo RTS, sin perder identidad
+// visual): todas las fichas de ejército se acumulan como operaciones (quads
+// con color de vértice y quads texturizados) y se vuelcan en unas pocas
+// llamadas SDL_RenderGeometry sobre texturas/atlas únicos. Si el backend no
+// soporta geometría (software renderer, SDL < 2.0.18), las mismas operaciones
+// se reproducen con RenderCopy/FillRect inmediatos: la imagen final es la
+// misma, cambia solo el número de llamadas. Ver MANUAL_04 §Rendimiento.
+// ============================================================================
+
+/// Atlas único con los sprites 24x24 de los 13 tipos horneados con el color de
+/// cada nación (filas = naciones). Sustituye a cientos de texturas sueltas de
+/// la caché por (nación,tipo) y permite dibujar miles de copias en una llamada.
+class UnitSpriteAtlas {
+public:
+    static constexpr int kTypeCount = 13;
+    static constexpr std::size_t kMaxNations = 64;
+
+    ~UnitSpriteAtlas() noexcept { clear(); }
+
+    void clear() noexcept {
+        if (tex_ != nullptr) {
+            SDL_DestroyTexture(tex_);
+            tex_ = nullptr;
+        }
+        w_ = 0;
+        h_ = 0;
+    }
+
+    bool build(SDL_Renderer* r, const graphics::Color* nation_colors, std::size_t nation_count) noexcept {
+        clear();
+        if (r == nullptr || nation_count == 0) return false;
+        const int rows = static_cast<int>(std::min(nation_count, kMaxNations));
+        const int cell = military::kUnitSprite16Size;
+        w_ = kTypeCount * cell;
+        h_ = rows * cell;
+        std::vector<std::uint32_t> pixels(static_cast<std::size_t>(w_) * static_cast<std::size_t>(h_), 0U);
+        const graphics::Color fallback{150, 160, 170, 255};
+        for (int row = 0; row < rows; ++row) {
+            const graphics::Color ncol =
+                nation_colors[std::min<std::size_t>(static_cast<std::size_t>(row), nation_count - 1)];
+            const graphics::Color use_col = (ncol.a == 0) ? fallback : ncol;
+            for (int ty = 0; ty < kTypeCount; ++ty) {
+                const auto& srows =
+                    military::unit_sprite_16bit_rows(static_cast<military::UnitType>(ty));
+                for (int ry = 0; ry < cell; ++ry) {
+                    const char* srow = srows[static_cast<std::size_t>(ry)];
+                    std::uint32_t* dst = pixels.data() +
+                                         static_cast<std::size_t>(row * cell + ry) * static_cast<std::size_t>(w_) +
+                                         static_cast<std::size_t>(ty * cell);
+                    for (int rx = 0; rx < cell; ++rx) {
+                        const char ch = srow[rx];
+                        if (ch == '.') continue;
+                        const graphics::Color c = military::resolve_unit_sprite_pixel(ch, use_col);
+                        if (c.a == 0U) continue;
+                        dst[rx] = graphics::pack_rgba32(c);
+                    }
+                }
+            }
+        }
+        tex_ = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w_, h_);
+        if (tex_ == nullptr) {
+            w_ = 0;
+            h_ = 0;
+            return false;
+        }
+        if (SDL_UpdateTexture(tex_, nullptr, pixels.data(), w_ * 4) != 0) {
+            clear();
+            return false;
+        }
+        SDL_SetTextureBlendMode(tex_, SDL_BLENDMODE_BLEND);
+        set_sdl_scale_nearest(tex_);
+        return true;
+    }
+
+    bool ready() const noexcept { return tex_ != nullptr; }
+    SDL_Texture* texture() const noexcept { return tex_; }
+    int width() const noexcept { return w_; }
+    int height() const noexcept { return h_; }
+
+    bool cell_rect(military::UnitType type, std::uint8_t nation, SDL_Rect& out) const noexcept {
+        const int ty = static_cast<int>(type);
+        const int rows = (w_ > 0) ? (h_ / military::kUnitSprite16Size) : 0;
+        if (tex_ == nullptr || ty < 0 || ty >= kTypeCount || rows == 0) return false;
+        const int row = std::min<int>(nation, rows - 1);
+        const int cell = military::kUnitSprite16Size;
+        out = SDL_Rect{ty * cell, row * cell, cell, cell};
+        return true;
+    }
+
+private:
+    SDL_Texture* tex_ = nullptr;
+    int w_ = 0;
+    int h_ = 0;
+};
+
+/// Acumula quads de la capa de unidades y los vuelca en bloque.
+/// Grupos: 0=color plano, 1=sprites (atlas), 2=banderas, 3=iconos, 4=glifos.
+/// El orden de volcado (sprites → color → banderas → iconos → glifos) reproduce
+/// la jerarquía visual anterior: sprite bajo su ficha, datos sobre la ficha.
+class UnitRenderBatch {
+public:
+    enum class Group : std::uint8_t { Color = 0, Sprite = 1, Flag = 2, Icon = 3, Glyph = 4, GroupCount = 5 };
+
+    void bind_textures(SDL_Texture* sprite, SDL_Texture* flag, SDL_Texture* icon, SDL_Texture* glyph) noexcept {
+        tex_[static_cast<std::size_t>(Group::Sprite)] = sprite;
+        tex_[static_cast<std::size_t>(Group::Flag)] = flag;
+        tex_[static_cast<std::size_t>(Group::Icon)] = icon;
+        tex_[static_cast<std::size_t>(Group::Glyph)] = glyph;
+    }
+
+    /// Sonda única de SDL_RenderGeometry a un render target 1x1. `allow=false`
+    /// (p. ej. renderer software) fuerza el volcado inmediato sin tocar la GPU.
+    bool probe_geometry(SDL_Renderer* r, bool allow) noexcept {
+        if (probed_) return geometry_enabled_ && allow;
+        probed_ = true;
+        geometry_enabled_ = false;
+        if (!allow || r == nullptr) return false;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+        SDL_Texture* tgt = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 4, 4);
+        if (tgt == nullptr) return false;
+        SDL_Texture* prev = SDL_GetRenderTarget(r);
+        bool ok = false;
+        if (SDL_SetRenderTarget(r, tgt) == 0) {
+            SDL_Vertex verts[4]{};
+            SDL_Color white{255, 255, 255, 255};
+            verts[0].position = SDL_FPoint{0.0f, 0.0f};
+            verts[0].tex_coord = SDL_FPoint{0.0f, 0.0f};
+            verts[0].color = white;
+            verts[1].position = SDL_FPoint{4.0f, 0.0f};
+            verts[1].tex_coord = SDL_FPoint{1.0f, 0.0f};
+            verts[1].color = white;
+            verts[2].position = SDL_FPoint{4.0f, 4.0f};
+            verts[2].tex_coord = SDL_FPoint{1.0f, 1.0f};
+            verts[2].color = white;
+            verts[3].position = SDL_FPoint{0.0f, 4.0f};
+            verts[3].tex_coord = SDL_FPoint{0.0f, 1.0f};
+            verts[3].color = white;
+            const int idx[6] = {0, 1, 2, 0, 2, 3};
+            SDL_SetRenderDrawColor(r, 0, 0, 0, 0);
+            SDL_RenderClear(r);
+            ok = (SDL_RenderGeometry(r, nullptr, verts, 4, idx, 6) == 0);
+            SDL_SetRenderTarget(r, prev);
+        }
+        SDL_DestroyTexture(tgt);
+        geometry_enabled_ = ok;
+        return geometry_enabled_;
+#else
+        (void)r;
+        return false;
+#endif
+    }
+
+    bool geometry_active() const noexcept { return geometry_enabled_; }
+    std::size_t pending_ops() const noexcept {
+        std::size_t n = 0;
+        for (const auto& v : ops_) n += v.size();
+        return n;
+    }
+    std::size_t last_flush_ops() const noexcept { return last_ops_; }
+    int last_flush_calls() const noexcept { return last_calls_; }
+
+    void clear() noexcept {
+        for (auto& v : ops_) v.clear();
+    }
+
+    void push_rect(float x, float y, float w, float h, graphics::Color c) noexcept {
+        if (w <= 0.0f || h <= 0.0f) return;
+        BatchOp op{};
+        op.group = Group::Color;
+        op.x = x;
+        op.y = y;
+        op.w = w;
+        op.h = h;
+        op.color = c;
+        ops_[static_cast<std::size_t>(Group::Color)].push_back(op);
+    }
+
+    /// Borde de 1 px equivalente a SDL_RenderDrawRect sobre (x,y,w,h).
+    void push_outline(float x, float y, float w, float h, graphics::Color c) noexcept {
+        push_rect(x, y, w, 1.0f, c);
+        push_rect(x, y + h - 1.0f, w, 1.0f, c);
+        push_rect(x, y, 1.0f, h, c);
+        push_rect(x + w - 1.0f, y, 1.0f, h, c);
+    }
+
+    void push_textured(Group group, const SDL_Rect& src, float x, float y, float w, float h,
+                       graphics::Color tint) noexcept {
+        if (w <= 0.0f || h <= 0.0f) return;
+        BatchOp op{};
+        op.group = group;
+        op.x = x;
+        op.y = y;
+        op.w = w;
+        op.h = h;
+        op.sx = src.x;
+        op.sy = src.y;
+        op.sw = src.w;
+        op.sh = src.h;
+        op.color = tint;
+        ops_[static_cast<std::size_t>(group)].push_back(op);
+    }
+
+    void push_sprite(const UnitSpriteAtlas& atlas, military::UnitType type, std::uint8_t nation,
+                     float x, float y, float w, float h) noexcept {
+        SDL_Rect cell{};
+        if (!atlas.cell_rect(type, nation, cell)) return;
+        push_textured(Group::Sprite, cell, x, y, w, h, graphics::Color{255, 255, 255, 255});
+    }
+
+    /// Vuelca el lote. Devuelve el nº de llamadas de dibujo emitidas (geometría:
+    /// 1 por grupo no vacío; inmediato: 1 por operación).
+    int flush(SDL_Renderer* r) noexcept {
+        last_ops_ = pending_ops();
+        last_calls_ = 0;
+        if (r == nullptr || last_ops_ == 0) {
+            clear();
+            return 0;
+        }
+        SDL_BlendMode prev_blend = SDL_BLENDMODE_NONE;
+        SDL_GetRenderDrawBlendMode(r, &prev_blend);
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+        bool flushed = false;
+        if (geometry_enabled_) {
+            flushed = flush_geometry(r);
+            if (!flushed) geometry_enabled_ = false; // caída del backend a mitad: inmediato
+        }
+        if (!flushed) flush_immediate(r);
+#else
+        flush_immediate(r);
+#endif
+        SDL_SetRenderDrawBlendMode(r, prev_blend);
+        clear();
+        return last_calls_;
+    }
+
+private:
+    struct BatchOp {
+        Group group = Group::Color;
+        float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+        int sx = 0, sy = 0, sw = 0, sh = 0;
+        graphics::Color color{255, 255, 255, 255};
+    };
+
+    static const std::array<Group, 5>& flush_order() noexcept {
+        static const std::array<Group, 5> order = {Group::Sprite, Group::Color, Group::Flag,
+                                                   Group::Icon, Group::Glyph};
+        return order;
+    }
+
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    bool flush_geometry(SDL_Renderer* r) noexcept {
+        bool ok = true;
+        for (const Group g : flush_order()) {
+            const auto& src_ops = ops_[static_cast<std::size_t>(g)];
+            if (src_ops.empty()) continue;
+            SDL_Texture* tex = (g == Group::Color) ? nullptr : tex_[static_cast<std::size_t>(g)];
+            if (g != Group::Color && tex == nullptr) continue;
+            int tex_w = 1, tex_h = 1;
+            if (tex != nullptr &&
+                SDL_QueryTexture(tex, nullptr, nullptr, &tex_w, &tex_h) != 0) {
+                ok = false;
+                break;
+            }
+            auto& verts = verts_[static_cast<std::size_t>(g)];
+            auto& indices = indices_[static_cast<std::size_t>(g)];
+            verts.clear();
+            indices.clear();
+            verts.reserve(src_ops.size() * 4);
+            indices.reserve(src_ops.size() * 6);
+            for (const BatchOp& op : src_ops) {
+                const int base = static_cast<int>(verts.size());
+                const float u0 = static_cast<float>(op.sx) / static_cast<float>(tex_w);
+                const float v0 = static_cast<float>(op.sy) / static_cast<float>(tex_h);
+                const float u1 = static_cast<float>(op.sx + op.sw) / static_cast<float>(tex_w);
+                const float v1 = static_cast<float>(op.sy + op.sh) / static_cast<float>(tex_h);
+                SDL_Color col{op.color.r, op.color.g, op.color.b, op.color.a};
+                SDL_Vertex v0q{};
+                v0q.position = SDL_FPoint{op.x, op.y};
+                v0q.tex_coord = SDL_FPoint{u0, v0};
+                v0q.color = col;
+                SDL_Vertex v1q{};
+                v1q.position = SDL_FPoint{op.x + op.w, op.y};
+                v1q.tex_coord = SDL_FPoint{u1, v0};
+                v1q.color = col;
+                SDL_Vertex v2q{};
+                v2q.position = SDL_FPoint{op.x + op.w, op.y + op.h};
+                v2q.tex_coord = SDL_FPoint{u1, v1};
+                v2q.color = col;
+                SDL_Vertex v3q{};
+                v3q.position = SDL_FPoint{op.x, op.y + op.h};
+                v3q.tex_coord = SDL_FPoint{u0, v1};
+                v3q.color = col;
+                verts.push_back(v0q);
+                verts.push_back(v1q);
+                verts.push_back(v2q);
+                verts.push_back(v3q);
+                indices.push_back(base);
+                indices.push_back(base + 1);
+                indices.push_back(base + 2);
+                indices.push_back(base);
+                indices.push_back(base + 2);
+                indices.push_back(base + 3);
+            }
+            if (SDL_RenderGeometry(r, tex, verts.data(), static_cast<int>(verts.size()),
+                                   indices.data(), static_cast<int>(indices.size())) != 0) {
+                ok = false;
+                break;
+            }
+            ++last_calls_;
+        }
+        return ok;
+    }
+#endif
+
+    void flush_immediate(SDL_Renderer* r) noexcept {
+        for (const Group g : flush_order()) {
+            const auto& src_ops = ops_[static_cast<std::size_t>(g)];
+            if (src_ops.empty()) continue;
+            SDL_Texture* tex = (g == Group::Color) ? nullptr : tex_[static_cast<std::size_t>(g)];
+            for (const BatchOp& op : src_ops) {
+                if (g == Group::Color) {
+                    SDL_SetRenderDrawColor(r, op.color.r, op.color.g, op.color.b, op.color.a);
+                    const SDL_Rect dst{static_cast<int>(op.x), static_cast<int>(op.y),
+                                       static_cast<int>(op.w), static_cast<int>(op.h)};
+                    SDL_RenderFillRect(r, &dst);
+                } else if (tex != nullptr) {
+                    SDL_SetTextureColorMod(tex, op.color.r, op.color.g, op.color.b);
+                    SDL_SetTextureAlphaMod(tex, op.color.a);
+                    const SDL_Rect src{op.sx, op.sy, op.sw, op.sh};
+                    const SDL_Rect dst{static_cast<int>(op.x), static_cast<int>(op.y),
+                                       static_cast<int>(op.w), static_cast<int>(op.h)};
+                    SDL_RenderCopy(r, tex, &src, &dst);
+                }
+                ++last_calls_;
+            }
+        }
+    }
+
+    std::array<std::vector<BatchOp>, static_cast<std::size_t>(Group::GroupCount)> ops_{};
+    std::array<std::vector<SDL_Vertex>, static_cast<std::size_t>(Group::GroupCount)> verts_{};
+    std::array<std::vector<int>, static_cast<std::size_t>(Group::GroupCount)> indices_{};
+    std::array<SDL_Texture*, static_cast<std::size_t>(Group::GroupCount)> tex_{nullptr, nullptr, nullptr, nullptr, nullptr};
+    bool probed_ = false;
+    bool geometry_enabled_ = false;
+    std::size_t last_ops_ = 0;
+    int last_calls_ = 0;
+};
+
 #endif // !ENGINE_LOD_NO_SDL
 
 } // namespace engine::runtime

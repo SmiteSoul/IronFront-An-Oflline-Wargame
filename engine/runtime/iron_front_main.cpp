@@ -678,6 +678,39 @@ struct IronFrontApp {
     engine::graphics::Camera2D camera;
     float lod_zoom_smooth = 1.0f;
     engine::runtime::UnitSpriteTextureCache unit_sprite_cache;
+    // Renderizado por lotes de unidades (ver MANUAL_04 §Rendimiento): atlas único
+    // de sprites por nación + batcher de quads. `unit_batch_geometry` se resuelve
+    // con una sonda en on_init (false en renderer software salvo IF_FORCE_GEOMETRY).
+    engine::runtime::UnitSpriteAtlas unit_sprite_atlas;
+    engine::runtime::UnitRenderBatch unit_batch;
+    bool unit_batch_geometry = false;
+    // Pasada única de visibles por fotograma: la reserva de etiquetas y el dibujo
+    // comparten esta lista (con slots equivalentes a los dos pases históricos).
+    struct ArmyPlacement {
+        const engine::military::Army* army = nullptr;
+        float wx = 0.0f, wy = 0.0f;
+        int sx = 0, sy = 0;
+        int px = 0, py = 0;   // esquina para dibujar (slot del pase de dibujo)
+        int rpx = 0, rpy = 0; // esquina para reservar etiquetas (slot histórico de reserva)
+        bool identified = true;
+        bool moving = false;
+        bool road_pin = false;
+        bool draw_valid = false;
+    };
+    std::vector<ArmyPlacement> scratch_placements;
+    std::uint64_t placements_frame = 0;
+    std::uint64_t frame_index = 0;
+    std::uint64_t input_event_stamp = 0;
+    // Estado del último fotograma realmente presentado (gate de frame sucio en pausa)
+    float last_render_cam_x = 1.0e9f;
+    float last_render_cam_y = 1.0e9f;
+    int last_render_cam_zoom = -1;
+    int last_render_mouse_x = -1000000;
+    int last_render_mouse_y = -1000000;
+    int last_render_window_w = 0;
+    int last_render_window_h = 0;
+    std::uint64_t last_render_input_stamp = 0;
+    std::int64_t last_render_sim_time = -1;
     engine::runtime::ResourceIconTextureCache res_icon_cache;
     engine::runtime::BuildingSpriteTextureCache building_sprite_cache;
     engine::runtime::CartographicFontAtlas font_atlas;
@@ -705,6 +738,18 @@ struct IronFrontApp {
     std::vector<std::pair<float, float>> scratch_route_pts;
     std::vector<engine::runtime::LodArmyInput> scratch_lod4_inputs;
     std::vector<engine::runtime::ContinentalArmyCluster> lod4_clusters;
+    // Harness de captura/rendimiento por entorno (IF_CAPTURE_DIR, IF_CAPTURE_DAYS,
+    // IF_CAPTURE_FRAMES): avanza la sim en modo espectador, captura un BMP por nivel
+    // de zoom (1..12) y mide ms/fotograma reales. Solo afecta si IF_CAPTURE_DIR está
+    // definida; ver docs/MANUAL_04_INTERFAZ_RENDER_Y_PROTOCOLOS.md §Rendimiento.
+    int capture_stage = 0; // 0=sin inicializar, 2=capturando zooms, 3=terminado
+    int capture_zoom = 1;
+    int capture_frames_at_zoom = 0;
+    int capture_frames_per_zoom = 6;
+    double capture_ms_accum = 0.0;
+    std::uint64_t capture_frame_start = 0;
+    std::string capture_dir;
+    std::string capture_report;
     int display_scale_pref = 0;
     int curated_index = 0;
     std::uint64_t current_seed = kCuratedSeeds[0];
@@ -2269,6 +2314,193 @@ void rebuild_lod4_clusters(
     engine::runtime::build_continental_army_clusters(inputs, 20, app.lod4_clusters);
 }
 
+// ============================================================================
+// Harness de captura de rendimiento (IF_CAPTURE_DIR): herramienta de desarrollo
+// para medir el renderizado con cientos/miles de unidades en campañas largas
+// y capturar los 12 niveles de zoom. No se ejecuta sin la variable de entorno.
+// ============================================================================
+
+bool write_bmp_from_argb32(const char* path, const void* pixels, int pitch, int w, int h) noexcept {
+    std::FILE* f = std::fopen(path, "wb");
+    if (f == nullptr) return false;
+    const std::int64_t img_bytes = static_cast<std::int64_t>(w) * h * 4;
+    const std::int64_t file_bytes = 54 + img_bytes;
+    auto w16 = [&](std::uint16_t v) { std::fwrite(&v, 2, 1, f); };
+    auto w32 = [&](std::uint32_t v) { std::fwrite(&v, 4, 1, f); };
+    std::fwrite("BM", 1, 2, f);
+    w32(static_cast<std::uint32_t>(file_bytes));
+    w16(0);
+    w16(0);
+    w32(54);
+    w32(40);
+    w32(static_cast<std::uint32_t>(w));
+    w32(static_cast<std::uint32_t>(h)); // positivo = bottom-up
+    w16(1);
+    w16(32);
+    w32(0);
+    w32(static_cast<std::uint32_t>(img_bytes));
+    w32(2835);
+    w32(2835);
+    w32(0);
+    w32(0);
+    const auto* rows = static_cast<const std::uint8_t*>(pixels);
+    for (int y = h - 1; y >= 0; --y) {
+        std::fwrite(rows + static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch), static_cast<std::size_t>(w) * 4, 1, f);
+    }
+    const bool ok = std::fclose(f) == 0;
+    return ok;
+}
+
+void capture_setup_once(IronFrontApp& app) noexcept {
+    const char* dir_env = std::getenv("IF_CAPTURE_DIR");
+    if (dir_env == nullptr || dir_env[0] == '\0') {
+        app.capture_stage = 3; // desactivado (nunca vuelve a intentar)
+        return;
+    }
+    app.capture_dir = dir_env;
+    const char* frames_env = std::getenv("IF_CAPTURE_FRAMES");
+    app.capture_frames_per_zoom = (frames_env != nullptr) ? std::max(1, std::atoi(frames_env)) : 6;
+    int days = 120;
+    if (const char* days_env = std::getenv("IF_CAPTURE_DAYS")) {
+        days = std::max(1, std::atoi(days_env));
+    }
+
+    app.show_main_menu = false;
+    app.show_scenario_panel = false;
+    app.spectator_mode = true;
+    app.filter_fog = false; // ver todas las unidades (objetivo: máximo de sprites en pantalla)
+    close_all_overlays(app);
+    for (std::size_t i = 0; i < app.world.nations.size(); ++i) {
+        app.ai.set_nation_ai_controlled(static_cast<std::uint8_t>(i), true);
+    }
+
+    const auto t0 = SDL_GetTicks();
+    for (int step = 0; step < days * 4; ++step) { // pasos de 6 h (misma cadencia que telemetry_match)
+        app.sim.advance_by_seconds(engine::simulation::kSecondsPerHour * 6);
+    }
+    const std::uint32_t advance_ms = SDL_GetTicks() - t0;
+
+    std::size_t alive = 0;
+    std::int64_t units = 0;
+    std::vector<std::size_t> per_prov(app.world.provinces.size(), 0);
+    for (const auto& a : app.mil.armies()) {
+        if (!a.is_alive()) continue;
+        ++alive;
+        units += a.total_quantity();
+        if (a.domain != engine::military::UnitDomain::Naval && a.location_province < per_prov.size()) {
+            ++per_prov[a.location_province];
+        }
+    }
+    std::uint16_t focus_pid = engine::world::kNoProvince;
+    std::size_t focus_count = 0;
+    for (std::size_t pid = 0; pid < per_prov.size(); ++pid) {
+        if (per_prov[pid] > focus_count) {
+            focus_count = per_prov[pid];
+            focus_pid = static_cast<std::uint16_t>(pid);
+        }
+    }
+    float fx = static_cast<float>(app.world.width) * 0.5f;
+    float fy = static_cast<float>(app.world.height) * 0.5f;
+    if (focus_pid != engine::world::kNoProvince) {
+        fx = app.world.provinces[focus_pid].center_x;
+        fy = app.world.provinces[focus_pid].center_y;
+    }
+    app.camera.set_position(fx, fy);
+    app.camera.set_zoom(1);
+    app.map_dirty = true;
+    rebuild_lod4_clusters(app, app.sim.current_time());
+
+    char header[512];
+    std::snprintf(header, sizeof(header),
+                  "IronFront render capture harness\n"
+                  "days_advanced=%d advance_ms=%u\n"
+                  "armies_alive=%zu armies_in_vector=%zu units_alive=%lld provinces=%zu nations=%zu\n"
+                  "focus_province=%u armies_there=%zu focus=(%.0f,%.0f) filter_fog=off spectator=on lod4_clusters=%zu\n"
+                  "zoom lod avg_ms_per_frame frames samples\n",
+                  days, advance_ms, alive, app.mil.armies().size(),
+                  static_cast<long long>(units), app.world.provinces.size(),
+                  app.world.nations.size(), static_cast<unsigned>(focus_pid), focus_count, fx, fy,
+                  app.lod4_clusters.size());
+    app.capture_report = header;
+    if (!app.lod4_clusters.empty()) {
+        char cline[256];
+        const auto& c0 = app.lod4_clusters.front();
+        std::snprintf(cline, sizeof(cline), "cluster0 center=(%d,%d) armies=%zu cam=(%.0f,%.0f,z%d) vp=(%d,%d)\n",
+                      c0.center_x, c0.center_y, c0.army_ids.size(),
+                      app.camera.x(), app.camera.y(), app.camera.zoom(),
+                      app.camera.viewport_width(), app.camera.viewport_height());
+        app.capture_report += cline;
+        std::fprintf(stderr, "[capture] %s", cline);
+    }
+    std::fprintf(stderr, "[capture] %s", header);
+    app.capture_stage = 2;
+    app.capture_zoom = 1;
+    app.capture_frames_at_zoom = 0;
+    app.capture_ms_accum = 0.0;
+}
+
+// Tras SDL_RenderPresent: acumula tiempos, captura BMP al completar las muestras
+// de cada zoom y avanza al siguiente. Devuelve true cuando debe terminar el bucle.
+bool capture_after_present(IronFrontApp& app) noexcept {
+    if (app.capture_stage != 2) return false;
+    const double ms = static_cast<double>(SDL_GetPerformanceCounter() - app.capture_frame_start) * 1000.0 /
+                      static_cast<double>(std::max<std::uint64_t>(1, SDL_GetPerformanceFrequency()));
+    app.capture_ms_accum += ms;
+    ++app.capture_frames_at_zoom;
+    if (app.capture_frames_at_zoom < app.capture_frames_per_zoom) return false;
+
+    const double avg = app.capture_ms_accum / std::max(1, app.capture_frames_at_zoom);
+    char line[256];
+    std::snprintf(line, sizeof(line), "%d lod%d %.3f %d %.1f clusters=%zu\n", app.capture_zoom,
+                  static_cast<int>(engine::runtime::lod_for_zoom(app.capture_zoom)), avg,
+                  app.capture_frames_at_zoom, (avg > 0.0) ? (1000.0 / avg) : 0.0,
+                  app.lod4_clusters.size());
+    app.capture_report += line;
+    std::fprintf(stderr, "[capture] zoom=%d lod=%d avg_ms=%.3f frames=%d\n", app.capture_zoom,
+                 static_cast<int>(engine::runtime::lod_for_zoom(app.capture_zoom)), avg,
+                 app.capture_frames_at_zoom);
+
+    int rw = 0, rh = 0;
+    SDL_GetRendererOutputSize(app.renderer, &rw, &rh);
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(std::max(0, rw)) * static_cast<std::size_t>(std::max(0, rh)) * 4, 0);
+    char path[1024];
+    std::snprintf(path, sizeof(path), "%s/zoom_%02d.bmp", app.capture_dir.c_str(), app.capture_zoom);
+    if (rw > 0 && rh > 0 && SDL_RenderReadPixels(app.renderer, nullptr, SDL_PIXELFORMAT_ARGB8888, pixels.data(), rw * 4) == 0) {
+        if (!write_bmp_from_argb32(path, pixels.data(), rw * 4, rw, rh)) {
+            std::fprintf(stderr, "[capture] ERROR escribiendo %s\n", path);
+        }
+    } else {
+        std::fprintf(stderr, "[capture] ERROR ReadPixels en zoom %d\n", app.capture_zoom);
+    }
+
+    ++app.capture_zoom;
+    app.capture_frames_at_zoom = 0;
+    app.capture_ms_accum = 0.0;
+    if (app.capture_zoom > 12) {
+        char bline[256];
+        std::snprintf(bline, sizeof(bline),
+                      "batch_geometry=%d batch_ops_last_frame=%zu batch_calls_last_frame=%d renderer_software=%d\n",
+                      app.unit_batch.geometry_active() ? 1 : 0, app.unit_batch.last_flush_ops(),
+                      app.unit_batch.last_flush_calls(), app.software_renderer ? 1 : 0);
+        app.capture_report += bline;
+        std::snprintf(path, sizeof(path), "%s/perf_report.txt", app.capture_dir.c_str());
+        if (std::FILE* f = std::fopen(path, "wb")) {
+            std::fwrite(app.capture_report.data(), 1, app.capture_report.size(), f);
+            std::fclose(f);
+        }
+        std::fprintf(stderr, "[capture] terminado; informe en %s\n", path);
+        app.capture_stage = 3;
+        app.quit = true;
+        return true;
+    }
+    app.camera.set_zoom(app.capture_zoom);
+    app.map_dirty = true;
+    if (app.capture_zoom == 1) {
+        rebuild_lod4_clusters(app, app.sim.current_time());
+    }
+    return false;
+}
+
 void open_province_city_view(IronFrontApp& app, std::uint16_t pid) noexcept {
     if (pid >= app.world.provinces.size()) {
         if (app.selected_nation < app.world.nations.size() &&
@@ -2655,6 +2887,9 @@ void schedule_dev_probe_event(IronFrontApp& app) noexcept {
         label);
 }
 
+// Definida más abajo junto al batcher de unidades; se usa al (re)cargar escenario.
+void rebuild_unit_sprite_atlas(IronFrontApp& app) noexcept;
+
 void cycle_sim_speed(IronFrontApp& app) noexcept {
     app.speed_preset_index = (app.speed_preset_index + 1) % kSpeedPresetCount;
     app.sim.set_time_scale(kSpeedPresets[app.speed_preset_index].world_seconds_per_real_second);
@@ -2669,6 +2904,11 @@ void set_map_zoom(IronFrontApp& app, int new_zoom) noexcept {
     const bool next_lod4 = (engine::runtime::lod_for_zoom(clamped) == engine::runtime::LodLevel::Lod4_Continental);
     if (prev_lod4 != next_lod4) {
         app.map_dirty = true;
+        if (next_lod4) {
+            // Los clústeres continentales se calculan en píxeles de pantalla: al
+            // entrar en LOD4 hay que reconstruirlos con la cámara actual.
+            rebuild_lod4_clusters(app, app.sim.current_time());
+        }
     }
     const float half_vw = (static_cast<float>(kLogicalWidth) * 0.5f) / static_cast<float>(clamped);
     const float half_vh = (static_cast<float>(kMapViewHeight) * 0.5f) / static_cast<float>(clamped);
@@ -2798,6 +3038,7 @@ bool load_real_scenario(
     app.info_page = 0;
     app.map_dirty = true;
     app.unit_sprite_cache.clear();
+    rebuild_unit_sprite_atlas(app);
     app.lod4_clusters.clear();
     reset_camera(app);
     init_simulation_and_economy(app, balanced_virgin_start);
@@ -2838,6 +3079,7 @@ bool regenerate_world(IronFrontApp& app, std::uint64_t seed) noexcept {
     app.info_page = 0;
     app.map_dirty = true;
     app.unit_sprite_cache.clear();
+    rebuild_unit_sprite_atlas(app);
     app.lod4_clusters.clear();
     reset_camera(app);
     init_simulation_and_economy(app);
@@ -5150,6 +5392,7 @@ bool handle_ctx_bar_click(IronFrontApp& app, int lx, int ly) noexcept {
 void poll_events(IronFrontApp& app) noexcept {
     SDL_Event event = {};
     while (SDL_PollEvent(&event) != 0) {
+        ++app.input_event_stamp; // el gate de frame sucio redibuja tras cualquier entrada
         switch (event.type) {
             case SDL_QUIT:
                 app.quit = true;
@@ -7875,6 +8118,13 @@ engine::core::Error on_init(void* user_data) noexcept {
 
     app->micro_badge_atlas.initialize(app->renderer);
     g_micro_badge_atlas = &app->micro_badge_atlas;
+    // Sonda de geometría por lotes: en renderer software el rasterizador de
+    // SDL_RenderGeometry puede ser más lento que las primitivas, así que solo
+    // se activa con aceleración (o forzado con IF_FORCE_GEOMETRY=1 para medir).
+    {
+        const bool allow_geo = !app->software_renderer || std::getenv("IF_FORCE_GEOMETRY") != nullptr;
+        app->unit_batch_geometry = app->unit_batch.probe_geometry(app->renderer, allow_geo);
+    }
 
     if (!app->iso_renderer.initialize(app->renderer)) {
         ENGINE_LOG_ERROR("gfx", "Error al crear atlas pixel art isométrico: %s", SDL_GetError());
@@ -7973,6 +8223,260 @@ inline engine::graphics::Color scale_lod_alpha(
     return c;
 }
 
+// ============================================================================
+// Renderizado por lotes de la capa de unidades (ver MANUAL_04 §Rendimiento):
+// las fichas de ejército se acumulan en UnitRenderBatch y se vuelcan en bloque
+// antes de los efectos (3b). Si falta una textura se degrada a la primitiva
+// inmediata equivalente, conservando píxeles idénticos.
+// ============================================================================
+
+/// (Re)construye el atlas único de sprites con los colores de las naciones del
+/// mundo actual. Se llama al cargar/regenerar escenario junto a la limpieza de
+/// la caché por texturas; si falla, el batch degrada a esa caché.
+void rebuild_unit_sprite_atlas(IronFrontApp& app) noexcept {
+    static std::vector<engine::graphics::Color> colors;
+    colors.clear();
+    colors.reserve(app.world.nations.size());
+    for (const auto& n : app.world.nations) colors.push_back(n.color);
+    if (!colors.empty()) {
+        app.unit_sprite_atlas.build(app.renderer, colors.data(), colors.size());
+    }
+}
+
+void batch_push_flag(IronFrontApp& app, std::uint8_t nation, int x, int y, bool dimmed) noexcept {
+    SDL_Rect src{};
+    if (app.micro_badge_atlas.mini_flag_src_rect(nation, src)) {
+        const engine::graphics::Color tint = dimmed ? engine::graphics::Color{195, 195, 195, 255}
+                                                    : engine::graphics::Color{255, 255, 255, 255};
+        app.unit_batch.push_textured(engine::runtime::UnitRenderBatch::Group::Flag, src,
+                                     static_cast<float>(x), static_cast<float>(y), 10.0f, 7.0f, tint);
+    } else {
+        app.micro_badge_atlas.draw_mini_flag(app.renderer, nation, x, y, dimmed);
+    }
+}
+
+void batch_push_icon(IronFrontApp& app, engine::military::UnitType type, int x, int y,
+                     engine::graphics::Color col, int scale) noexcept {
+    SDL_Rect src{};
+    if (app.micro_badge_atlas.unit_icon_src_rect(type, src)) {
+        app.unit_batch.push_textured(engine::runtime::UnitRenderBatch::Group::Icon, src,
+                                     static_cast<float>(x), static_cast<float>(y),
+                                     static_cast<float>(8 * scale), static_cast<float>(8 * scale), col);
+    } else {
+        engine::military::draw_unit_icon(app.renderer, type, x, y, col, scale);
+    }
+}
+
+void batch_push_text(IronFrontApp& app, int x, int y, const char* text,
+                     engine::graphics::Color col, int scale = 1) noexcept {
+    if (text == nullptr || scale <= 0) return;
+    if (!app.micro_badge_atlas.ready()) {
+        draw_bitmap_text(app.renderer, x, y, text, col, scale);
+        return;
+    }
+    int cx = x;
+    int cy = y;
+    const char* ptr = text;
+    while (*ptr != '\0') {
+        const std::uint32_t cp = engine::platform::next_utf8_codepoint(ptr);
+        if (cp == '\n') {
+            cx = x;
+            cy += (engine::platform::kBitmapFontHeight + 2) * scale;
+            continue;
+        }
+        SDL_Rect src{};
+        if (app.micro_badge_atlas.glyph_src_rect(cp, src)) {
+            app.unit_batch.push_textured(engine::runtime::UnitRenderBatch::Group::Glyph, src,
+                                         static_cast<float>(cx),
+                                         static_cast<float>(cy - 3 * scale),
+                                         static_cast<float>(5 * scale),
+                                         static_cast<float>(10 * scale), col);
+        }
+        cx += (engine::platform::kBitmapFontWidth + 1) * scale;
+    }
+}
+
+void batch_push_sprite(IronFrontApp& app, engine::military::UnitType type, std::uint8_t nation,
+                       const engine::graphics::Color& nat_col, int x, int y, int w, int h) noexcept {
+    if (app.unit_sprite_atlas.ready()) {
+        app.unit_batch.push_sprite(app.unit_sprite_atlas, type, nation,
+                                   static_cast<float>(x), static_cast<float>(y),
+                                   static_cast<float>(w), static_cast<float>(h));
+        return;
+    }
+    SDL_Texture* tex = app.unit_sprite_cache.get_or_create(app.renderer, type, nation, nat_col);
+    if (tex != nullptr) {
+        const SDL_Rect dst{x, y, w, h};
+        SDL_RenderCopy(app.renderer, tex, nullptr, &dst);
+    } else {
+        const int sc = std::max(1, w / engine::military::kUnitSprite16Size);
+        engine::military::draw_unit_sprite_16bit(app.renderer, type, x, y, nat_col, sc, false);
+    }
+}
+
+/// Equivalente por lotes de draw_cached_army_counter (anillo + fondo + sprite).
+void batch_draw_counter(IronFrontApp& app, engine::military::UnitType type, std::uint8_t nation,
+                        const engine::graphics::Color& nat_col, int x, int y, int box_sz,
+                        bool is_sel, bool is_forced) noexcept {
+    using engine::graphics::Color;
+    if (is_sel || is_forced) {
+        const Color ring = is_sel ? Color{248, 224, 128, 255} : Color{246, 172, 64, 255};
+        app.unit_batch.push_outline(static_cast<float>(x - 1), static_cast<float>(y - 1),
+                                    static_cast<float>(box_sz + 2), static_cast<float>(box_sz + 2), ring);
+    }
+    const int bd_h = std::max(4, box_sz / 4);
+    app.unit_batch.push_rect(static_cast<float>(x), static_cast<float>(y + box_sz - bd_h),
+                             static_cast<float>(box_sz), static_cast<float>(bd_h),
+                             Color{16, 20, 26, 120});
+    batch_push_sprite(app, type, nation, nat_col, x, y, box_sz, box_sz);
+}
+
+/// Equivalente por lotes de draw_strategic_unit_badge (LOD3/LOD4).
+void batch_strategic_badge(IronFrontApp& app, engine::military::UnitType type,
+                           const engine::graphics::Color& nat_col, int x, int y, int box_sz,
+                           bool is_sel, bool is_forced, bool is_cluster) noexcept {
+    using engine::graphics::Color;
+    if (box_sz < 12) return;
+    if (is_sel || is_forced || is_cluster) {
+        const Color bd = is_sel ? Color{248, 224, 128, 255}
+                                : (is_forced ? Color{246, 172, 64, 255} : Color{20, 24, 30, 235});
+        app.unit_batch.push_outline(static_cast<float>(x - 1), static_cast<float>(y - 1),
+                                    static_cast<float>(box_sz + 2), static_cast<float>(box_sz + 2), bd);
+    }
+    Color fill = engine::military::shade_color(nat_col, 82, 6);
+    fill.a = 235;
+    app.unit_batch.push_rect(static_cast<float>(x), static_cast<float>(y),
+                             static_cast<float>(box_sz), static_cast<float>(box_sz), fill);
+    Color edge = engine::military::shade_color(nat_col, 132, 20);
+    edge.a = 255;
+    app.unit_batch.push_outline(static_cast<float>(x), static_cast<float>(y),
+                                static_cast<float>(box_sz), static_cast<float>(box_sz), edge);
+    const int icon_scale = (box_sz >= 18) ? 2 : 1;
+    const int icon_px = 8 * icon_scale;
+    const int ix = x + (box_sz - icon_px) / 2;
+    const int iy = y + (box_sz - icon_px) / 2;
+    batch_push_icon(app, type, ix + 1, iy + 1, Color{12, 16, 20, 220}, icon_scale);
+    batch_push_icon(app, type, ix, iy, Color{244, 236, 214, 255}, icon_scale);
+}
+
+/// Pasada única de visibles por fotograma. La reserva de etiquetas necesita el
+/// slot histórico (sin filtrar niebla) y el dibujo el suyo (filtrado): se
+/// calculan ambos contadores en el mismo recorrido y se comparten los resultados.
+void build_army_placements(IronFrontApp& app) noexcept {
+    app.scratch_placements.clear();
+    app.placements_frame = app.frame_index;
+    if (engine::runtime::lod_for_zoom(app.camera.zoom()) == engine::runtime::LodLevel::Lod4_Continental) {
+        return; // en continental se dibujan clústeres, no ejércitos individuales
+    }
+    const auto sim_now = app.sim.current_time();
+    const engine::graphics::RectF vis_world = app.camera.visible_world_rect();
+    const auto& ngraph = app.mil.naval_graph();
+    static std::vector<int> reserve_prov;
+    static std::vector<int> reserve_naval;
+    static std::vector<int> draw_prov;
+    static std::vector<int> draw_naval;
+    reserve_prov.assign(app.world.provinces.size(), 0);
+    reserve_naval.assign(ngraph.nodes().size(), 0);
+    draw_prov.assign(app.world.provinces.size(), 0);
+    draw_naval.assign(ngraph.nodes().size(), 0);
+    app.scratch_placements.reserve(1024);
+    for (const auto& a : app.mil.armies()) {
+        if (!a.is_alive()) continue;
+        const bool is_moving = (a.state == engine::military::OperationalState::InTransit ||
+                                a.state == engine::military::OperationalState::Retreating) &&
+                               (a.move_eta_time > a.move_start_time);
+        float wx = 0.0f, wy = 0.0f;
+        app.mil.army_world_position(a, sim_now, wx, wy);
+        // Slot de reserva de etiquetas (histórico: sin filtro de niebla).
+        int rslot = 0;
+        if (a.domain == engine::military::UnitDomain::Naval) {
+            if (!is_moving && !a.has_naval_hold_pos && a.naval_node_id < reserve_naval.size()) {
+                rslot = reserve_naval[a.naval_node_id]++;
+            }
+        } else if (a.location_province < reserve_prov.size() && !is_moving && !a.has_road_hold_pos) {
+            rslot = reserve_prov[a.location_province]++;
+        }
+        if (!engine::runtime::world_bbox_visible(wx - 28.0f, wy - 28.0f, wx + 28.0f, wy + 28.0f, vis_world, 14.0f)) {
+            continue;
+        }
+        int sx = 0, sy = 0;
+        app.camera.world_to_screen(wx, wy, sx, sy);
+        const bool is_nav = (a.domain == engine::military::UnitDomain::Naval);
+        const bool road_pin = (!is_nav && (a.has_road_hold_pos || is_moving));
+        const int rpx = sx - 12 + (rslot % 3) * 26 - (rslot > 0 ? 12 : 0);
+        const int rpy = sy - (road_pin ? 27 : (is_nav ? 12 : 18)) - (rslot / 3) * 26;
+
+        // Slot de dibujo (histórico: solo ejércitos visibles para el jugador).
+        bool identified = true;
+        const bool visible = is_army_visible_to_player(app, a, &identified);
+        int dslot = 0;
+        bool draw_valid = visible;
+        if (visible) {
+            if (a.domain == engine::military::UnitDomain::Naval) {
+                if (!is_moving && !a.has_naval_hold_pos && a.naval_node_id < draw_naval.size()) {
+                    dslot = draw_naval[a.naval_node_id]++;
+                }
+            } else if (a.location_province >= app.world.provinces.size()) {
+                draw_valid = false;
+            } else if (!is_moving && !a.has_road_hold_pos) {
+                dslot = draw_prov[a.location_province]++;
+            }
+        }
+        const int px = sx - 12 + (dslot % 3) * 26 - (dslot > 0 ? 12 : 0);
+        const int py = sy - (road_pin ? 27 : (is_nav ? 12 : 18)) - (dslot / 3) * 26;
+
+        IronFrontApp::ArmyPlacement pl{};
+        pl.army = &a;
+        pl.wx = wx;
+        pl.wy = wy;
+        pl.sx = sx;
+        pl.sy = sy;
+        pl.px = px;
+        pl.py = py;
+        pl.rpx = rpx;
+        pl.rpy = rpy;
+        pl.identified = identified;
+        pl.moving = is_moving;
+        pl.road_pin = road_pin;
+        pl.draw_valid = draw_valid;
+        app.scratch_placements.push_back(pl);
+    }
+}
+
+/// Gate de frame sucio: con la simulación pausada, sin entrada nueva, sin mover
+/// cámara/ratón y sin animaciones activas, el último frame ya presentado sigue
+/// siendo correcto y se evita el redibujo completo a 60 fps (el coste que más
+/// dolía en campañas largas con miles de unidades).
+bool frame_is_clean(IronFrontApp& app) noexcept {
+    if (app.capture_stage == 2) return false;
+    if (app.frame_index == 0) return false;
+    if (!app.sim.is_paused()) return false;
+    if (app.input_event_stamp != app.last_render_input_stamp) return false;
+    if (app.camera.x() != app.last_render_cam_x || app.camera.y() != app.last_render_cam_y ||
+        app.camera.zoom() != app.last_render_cam_zoom) return false;
+    if (app.mouse_lx != app.last_render_mouse_x || app.mouse_ly != app.last_render_mouse_y) return false;
+    if (app.window_w != app.last_render_window_w || app.window_h != app.last_render_window_h) return false;
+    if (app.sim.current_time() != app.last_render_sim_time) return false;
+    if (!app.feedback.active_toasts().empty() || !app.feedback.province_pulses().empty()) return false;
+    if (!app.bombard_fx.empty() || app.box_selecting || app.dragging) return false;
+    if (app.pan_left || app.pan_right || app.pan_up || app.pan_down) return false;
+    if (app.save_status_timer > 0.0 || app.prov_ui.feedback_timer > 0.0 ||
+        app.market_ui.feedback_timer > 0.0) return false;
+    return true;
+}
+
+void remember_render_state(IronFrontApp& app) noexcept {
+    app.last_render_cam_x = app.camera.x();
+    app.last_render_cam_y = app.camera.y();
+    app.last_render_cam_zoom = app.camera.zoom();
+    app.last_render_mouse_x = app.mouse_lx;
+    app.last_render_mouse_y = app.mouse_ly;
+    app.last_render_window_w = app.window_w;
+    app.last_render_window_h = app.window_h;
+    app.last_render_input_stamp = app.input_event_stamp;
+    app.last_render_sim_time = app.sim.current_time();
+}
+
 void render_real_map_overlays(IronFrontApp& app, int ox, int oy) noexcept {
     using engine::graphics::Color;
     constexpr Color kInkShadow{10, 14, 16, 225};
@@ -8042,37 +8546,13 @@ void render_real_map_overlays(IronFrontApp& app, int ox, int oy) noexcept {
                 placed_labels.push_back(SDL_Rect{ox + cl.center_x - 12, oy + cl.center_y - 12, 38, 24});
             }
         } else {
-            const auto sim_now = app.sim.current_time();
-            static std::vector<int> pslot;
-            static std::vector<int> nslot;
-            pslot.assign(app.world.provinces.size(), 0);
-            nslot.assign(app.mil.naval_graph().nodes().size(), 0);
-            for (const auto& a : app.mil.armies()) {
-                if (!a.is_alive()) continue;
-                float wx = 0.0f, wy = 0.0f;
-                app.mil.army_world_position(a, sim_now, wx, wy);
-                int slot = 0;
-                const bool is_moving = (a.state == engine::military::OperationalState::InTransit ||
-                                        a.state == engine::military::OperationalState::Retreating) &&
-                                       (a.move_eta_time > a.move_start_time);
-                if (a.domain == engine::military::UnitDomain::Naval) {
-                    if (!is_moving && !a.has_naval_hold_pos && a.naval_node_id < nslot.size()) {
-                        slot = nslot[a.naval_node_id]++;
-                    }
-                } else if (a.location_province < pslot.size() && !is_moving && !a.has_road_hold_pos) {
-                    slot = pslot[a.location_province]++;
-                }
-                if (!engine::runtime::world_bbox_visible(wx - 28.0f, wy - 28.0f, wx + 28.0f, wy + 28.0f, vis_world, 14.0f)) {
-                    continue;
-                }
-                int sx = 0, sy = 0;
-                app.camera.world_to_screen(wx, wy, sx, sy);
-                const bool is_nav = (a.domain == engine::military::UnitDomain::Naval);
-                const bool road_pin = (!is_nav && (a.has_road_hold_pos || is_moving));
-                const int px = ox + sx - 12 + (slot % 3) * 26 - (slot > 0 ? 12 : 0);
-                const int py = oy + kTopBarHeight + sy - (road_pin ? 27 : (is_nav ? 12 : 18)) - (slot / 3) * 26;
-                const int res_w = (cur_lod == engine::runtime::LodLevel::Lod0_VeryClose) ? 62 : 48;
-                placed_labels.push_back(SDL_Rect{px - 6, py - 24, res_w + 8, 52});
+            // Pasada única compartida con el dibujo de ejércitos (build_army_placements):
+            // aquí solo se reservan los rectángulos con el slot histórico de reserva.
+            build_army_placements(app);
+            const int res_w = (cur_lod == engine::runtime::LodLevel::Lod0_VeryClose) ? 62 : 48;
+            for (const auto& pl : app.scratch_placements) {
+                placed_labels.push_back(SDL_Rect{ox + pl.rpx - 6,
+                                                 oy + kTopBarHeight + pl.rpy - 24, res_w + 8, 52});
             }
         }
     }
@@ -8762,6 +9242,9 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
 
     poll_events(*app);
     if (app->quit) return false;
+    if (app->capture_stage == 0) capture_setup_once(*app);
+    if (app->capture_stage == 2) app->capture_frame_start = SDL_GetPerformanceCounter();
+    ++app->frame_index;
     if (app->save_status_timer > 0.0) {
         app->save_status_timer -= delta_seconds;
         if (app->save_status_timer <= 0.0) {
@@ -8972,6 +9455,11 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
     constexpr Color kTextGood{136, 198, 132, 255};
     constexpr Color kTextWarn{228, 108, 92, 255};
     constexpr Color kInkShadow{18, 20, 18, 255};
+
+    // Gate de frame sucio: pausado y sin cambios, el frame presentado sigue siendo
+    // válido; saltar el redibujo completo (miles de quads) hasta la siguiente entrada.
+    if (frame_is_clean(*app)) return true;
+    remember_render_state(*app);
 
     set_color(app->renderer, kOuterDark);
     SDL_RenderClear(app->renderer);
@@ -9328,6 +9816,66 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                     7);
             }
         }
+    }
+
+    // LOD4 limpio: clústeres continentales. Bug preexistente corregido aquí: la
+    // sección 3 (con su branch LOD4) vive dentro del bloque `if (!is_lod4_clean)`
+    // siguiente, así que nunca se ejecutaba y a zoom mínimo no se veía ninguna
+    // unidad. Se dibujan antes del bloque conservando el resto del LOD4 limpio
+    // (solo etiquetas de países + clústeres), con el mismo batcher que el resto.
+    if (is_lod4_clean && app->filter_armies) {
+        if (!app->unit_sprite_atlas.ready() && app->renderer != nullptr && !app->world.nations.empty()) {
+            rebuild_unit_sprite_atlas(*app);
+        }
+        app->unit_batch.bind_textures(app->unit_sprite_atlas.texture(),
+                                      app->micro_badge_atlas.mini_flag_texture(),
+                                      app->micro_badge_atlas.unit_icon_texture(),
+                                      app->micro_badge_atlas.glyph_texture());
+        for (const auto& cl : app->lod4_clusters) {
+            if (cl.center_x < -40 || cl.center_x > kLogicalWidth + 40 ||
+                cl.center_y < kTopBarHeight - 40 || cl.center_y > kTopBarHeight + kMapViewHeight + 40) {
+                continue;
+            }
+            Color nat_col{96, 128, 160, 255};
+            if (cl.owner_nation < app->world.nations.size()) {
+                nat_col = app->world.nations[cl.owner_nation].color;
+            }
+            const bool is_cluster = (cl.army_ids.size() > 1U);
+            const int box_sz = is_cluster ? 18 : 16;
+            const int bx = ox + cl.center_x - box_sz / 2;
+            const int by = oy + cl.center_y - box_sz / 2;
+            if (is_cluster) {
+                app->unit_batch.push_rect(static_cast<float>(bx + 2), static_cast<float>(by + 2),
+                                          static_cast<float>(box_sz), static_cast<float>(box_sz),
+                                          Color{14, 18, 22, 220});
+            }
+            batch_strategic_badge(*app, cl.strongest_type, nat_col, bx, by, box_sz,
+                                  cl.any_selected, cl.any_forced_march, is_cluster);
+            if (cl.any_combat) {
+                app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
+                                          3.0f, 3.0f, Color{240, 74, 62, 255});
+            } else if (cl.any_forced_march) {
+                app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
+                                          3.0f, 3.0f, Color{248, 194, 68, 255});
+            } else if (cl.any_moving) {
+                app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
+                                          3.0f, 3.0f, Color{108, 212, 240, 255});
+            }
+            char qbuf[24];
+            if (cl.total_embarked > 0) {
+                std::snprintf(qbuf, sizeof(qbuf), "%d+%d", cl.total_units, cl.total_embarked);
+            } else {
+                std::snprintf(qbuf, sizeof(qbuf), "%d", cl.total_units);
+            }
+            const int qw = static_cast<int>(std::strlen(qbuf)) * 6 + 3;
+            app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 1),
+                                      static_cast<float>(by + box_sz - 9),
+                                      static_cast<float>(qw), 9.0f,
+                                      cl.any_selected ? Color{44, 38, 20, 225} : Color{16, 20, 26, 205});
+            batch_push_text(*app, bx + box_sz + 1, by + box_sz - 8, qbuf,
+                            cl.any_selected ? kTextBrass : kTextCream, 1);
+        }
+        app->unit_batch.flush(app->renderer);
     }
 
     // Renderizado minimalista pixel art de rutas activas, vista previa y ejércitos (oculto en LOD4 limpio).
@@ -10326,8 +10874,17 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
             }
         }
 
-        // 3. Renderizado jerárquico de ejércitos según LOD (0..4) con texturas cacheadas y frustum culling
+        // 3. Renderizado jerárquico de ejércitos según LOD (0..4) por lotes (batching):
+        // misma imagen que el dibujo inmediato histórico, pero cada ficha aporta
+        // operaciones a UnitRenderBatch y todo se vuelca en unas pocas llamadas.
         if (app->filter_armies) {
+        if (!app->unit_sprite_atlas.ready() && app->renderer != nullptr && !app->world.nations.empty()) {
+            rebuild_unit_sprite_atlas(*app);
+        }
+        app->unit_batch.bind_textures(app->unit_sprite_atlas.texture(),
+                                      app->micro_badge_atlas.mini_flag_texture(),
+                                      app->micro_badge_atlas.unit_icon_texture(),
+                                      app->micro_badge_atlas.glyph_texture());
         if (cur_lod == engine::runtime::LodLevel::Lod4_Continental) {
             for (const auto& cl : app->lod4_clusters) {
                 if (cl.center_x < -40 || cl.center_x > kLogicalWidth + 40 ||
@@ -10343,25 +10900,21 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                 const int bx = ox + cl.center_x - box_sz / 2;
                 const int by = oy + cl.center_y - box_sz / 2;
                 if (is_cluster) {
-                    const SDL_Rect stack_card{bx + 2, by + 2, box_sz, box_sz};
-                    set_color(app->renderer, Color{14, 18, 22, 220});
-                    SDL_RenderFillRect(app->renderer, &stack_card);
+                    app->unit_batch.push_rect(static_cast<float>(bx + 2), static_cast<float>(by + 2),
+                                              static_cast<float>(box_sz), static_cast<float>(box_sz),
+                                              Color{14, 18, 22, 220});
                 }
-                engine::runtime::draw_strategic_unit_badge(
-                    app->renderer, cl.strongest_type, nat_col, bx, by, box_sz,
-                    cl.any_selected, cl.any_forced_march, is_cluster);
+                batch_strategic_badge(*app, cl.strongest_type, nat_col, bx, by, box_sz,
+                                      cl.any_selected, cl.any_forced_march, is_cluster);
                 if (cl.any_combat) {
-                    const SDL_Rect dot{bx + box_sz - 4, by + 1, 3, 3};
-                    set_color(app->renderer, Color{240, 74, 62, 255});
-                    SDL_RenderFillRect(app->renderer, &dot);
+                    app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
+                                              3.0f, 3.0f, Color{240, 74, 62, 255});
                 } else if (cl.any_forced_march) {
-                    const SDL_Rect dot{bx + box_sz - 4, by + 1, 3, 3};
-                    set_color(app->renderer, Color{248, 194, 68, 255});
-                    SDL_RenderFillRect(app->renderer, &dot);
+                    app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
+                                              3.0f, 3.0f, Color{248, 194, 68, 255});
                 } else if (cl.any_moving) {
-                    const SDL_Rect dot{bx + box_sz - 4, by + 1, 3, 3};
-                    set_color(app->renderer, Color{108, 212, 240, 255});
-                    SDL_RenderFillRect(app->renderer, &dot);
+                    app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
+                                              3.0f, 3.0f, Color{108, 212, 240, 255});
                 }
                 char qbuf[24];
                 if (cl.total_embarked > 0) {
@@ -10370,59 +10923,43 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                     std::snprintf(qbuf, sizeof(qbuf), "%d", cl.total_units);
                 }
                 const int qw = static_cast<int>(std::strlen(qbuf)) * 6 + 3;
-                const SDL_Rect qbg{bx + box_sz - 1, by + box_sz - 9, qw, 9};
-                set_color(app->renderer, cl.any_selected ? Color{44, 38, 20, 225} : Color{16, 20, 26, 205});
-                SDL_RenderFillRect(app->renderer, &qbg);
-                draw_bitmap_text(app->renderer, bx + box_sz + 1, by + box_sz - 8, qbuf,
-                                 cl.any_selected ? kTextBrass : kTextCream, 1);
+                app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 1),
+                                          static_cast<float>(by + box_sz - 9),
+                                          static_cast<float>(qw), 9.0f,
+                                          cl.any_selected ? Color{44, 38, 20, 225} : Color{16, 20, 26, 205});
+                batch_push_text(*app, bx + box_sz + 1, by + box_sz - 8, qbuf,
+                                cl.any_selected ? kTextBrass : kTextCream, 1);
             }
         } else {
-        app->scratch_prov_slot.assign(app->world.provinces.size(), 0);
-        app->scratch_naval_slot.assign(ngraph.nodes().size(), 0);
-        auto& prov_slot = app->scratch_prov_slot;
-        auto& naval_slot = app->scratch_naval_slot;
+        // Pasada única de visibles (compartida con la reserva de etiquetas);
+        // las coordenadas guardadas son relativas al viewport del mapa.
+        if (app->placements_frame != app->frame_index) build_army_placements(*app);
         const std::uint8_t pnat_badge = active_player_nation(*app);
         const auto& dip_badge = app->ai.diplomacy();
         const auto* player_col_badge = app->victory.nation_coalition(pnat_badge);
-        for (const auto& a : app->mil.armies()) {
-            if (!a.is_alive()) continue;
-            bool army_identified = true;
-            if (!is_army_visible_to_player(*app, a, &army_identified)) continue;
-            float wx = 0.0f, wy = 0.0f;
-            app->mil.army_world_position(a, sim_now, wx, wy);
-            int slot = 0;
-            const bool is_moving = (a.state == engine::military::OperationalState::InTransit ||
-                                    a.state == engine::military::OperationalState::Retreating) &&
-                                   (a.move_eta_time > a.move_start_time);
-            if (a.domain == engine::military::UnitDomain::Naval) {
-                if (!is_moving && !a.has_naval_hold_pos && a.naval_node_id < naval_slot.size()) {
-                    slot = naval_slot[a.naval_node_id]++;
-                }
-            } else {
-                if (a.location_province >= app->world.provinces.size()) continue;
-                if (!is_moving && !a.has_road_hold_pos) {
-                    slot = prov_slot[a.location_province]++;
-                }
-            }
-            if (!engine::runtime::world_bbox_visible(wx - 28.0f, wy - 28.0f, wx + 28.0f, wy + 28.0f, vis_world, 12.0f)) {
+        for (const auto& pl : app->scratch_placements) {
+            const auto& a = *pl.army;
+            if (!pl.draw_valid) continue;
+            bool army_identified = pl.identified;
+            const bool is_moving = pl.moving;
+            if (!engine::runtime::world_bbox_visible(pl.wx - 28.0f, pl.wy - 28.0f, pl.wx + 28.0f, pl.wy + 28.0f, vis_world, 12.0f)) {
                 continue;
             }
-            int sx = 0, sy = 0;
-            app->camera.world_to_screen(wx, wy, sx, sy);
-            const bool is_nav_icon = (a.domain == engine::military::UnitDomain::Naval);
-            const bool road_pin = (!is_nav_icon && (a.has_road_hold_pos || is_moving));
-            const int px = ox + sx - 12 + (slot % 3) * 26 - (slot > 0 ? 12 : 0);
-            const int py = oy + kTopBarHeight + sy - (road_pin ? 27 : (is_nav_icon ? 12 : 18)) - (slot / 3) * 26;
+            const int sx = pl.sx;
+            const int sy = pl.sy;
+            const bool road_pin = pl.road_pin;
+            const int px = ox + pl.px;
+            const int py = oy + kTopBarHeight + pl.py;
             if (road_pin) {
                 const int pin_x = ox + sx;
                 const int pin_y = oy + kTopBarHeight + sy;
-                set_color(app->renderer, Color{20, 22, 26, 220});
-                SDL_RenderDrawLine(app->renderer, pin_x, pin_y - 4, pin_x, pin_y);
-                const SDL_Rect pin_bg{pin_x - 2, pin_y - 2, 5, 5};
-                SDL_RenderFillRect(app->renderer, &pin_bg);
-                set_color(app->renderer, is_moving ? Color{136, 224, 132, 245} : Color{246, 214, 108, 245});
-                const SDL_Rect pin_core{pin_x - 1, pin_y - 1, 3, 3};
-                SDL_RenderFillRect(app->renderer, &pin_core);
+                app->unit_batch.push_rect(static_cast<float>(pin_x), static_cast<float>(pin_y - 4),
+                                          1.0f, 5.0f, Color{20, 22, 26, 220});
+                app->unit_batch.push_rect(static_cast<float>(pin_x - 2), static_cast<float>(pin_y - 2),
+                                          5.0f, 5.0f, Color{20, 22, 26, 220});
+                app->unit_batch.push_rect(static_cast<float>(pin_x - 1), static_cast<float>(pin_y - 1),
+                                          3.0f, 3.0f,
+                                          is_moving ? Color{136, 224, 132, 245} : Color{246, 214, 108, 245});
             }
 
             Color nat_col{96, 128, 160, 255};
@@ -10442,15 +10979,12 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                 box_x = px + 3;
                 box_y = py + 3;
                 box_sz = 18;
-                engine::runtime::draw_strategic_unit_badge(
-                    app->renderer, lead, nat_col, box_x, box_y, box_sz, is_sel, a.forced_march, false);
+                batch_strategic_badge(*app, lead, nat_col, box_x, box_y, box_sz, is_sel, a.forced_march, false);
             } else if (cur_lod == engine::runtime::LodLevel::Lod2_Medium) {
                 box_x = px + 3;
                 box_y = py + 3;
                 box_sz = 18;
-                engine::runtime::draw_cached_army_counter(
-                    app->renderer, app->unit_sprite_cache, lead, a.owner_nation, nat_col,
-                    box_x, box_y, box_sz, is_sel, a.forced_march);
+                batch_draw_counter(*app, lead, a.owner_nation, nat_col, box_x, box_y, box_sz, is_sel, a.forced_march);
             } else {
                 // LOD 1 (Cercano) y LOD 0 (Muy cercano / Táctico): sprite 24x24 completo cacheado
                 if (army_identified && cur_lod == engine::runtime::LodLevel::Lod0_VeryClose && a.units.size() > 1U) {
@@ -10476,20 +11010,19 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                     for (std::size_t si = 0U; si < n_sub && si < 2U; ++si) {
                         const int fx = (si == 0U) ? (px - 14) : (px + 24);
                         const int fy = (si == 0U) ? (py + 9) : (py + 1);
-                        engine::runtime::draw_cached_army_counter(
-                            app->renderer, app->unit_sprite_cache, subs[si].type, a.owner_nation, nat_col,
-                            fx, fy, 14, false, false);
+                        batch_draw_counter(*app, subs[si].type, a.owner_nation, nat_col,
+                                           fx, fy, 14, false, false);
                     }
                 }
-                engine::runtime::draw_cached_army_counter(
-                    app->renderer, app->unit_sprite_cache, lead, a.owner_nation, nat_col,
-                    px, py, 24, is_sel, a.forced_march);
+                batch_draw_counter(*app, lead, a.owner_nation, nat_col,
+                                   px, py, 24, is_sel, a.forced_march);
             }
 
             if (army_identified && carrying) {
-                const SDL_Rect cargo_bar{box_x + 2, box_y + box_sz - 2, std::max(6, box_sz - 4), 2};
-                set_color(app->renderer, is_landing ? Color{244, 178, 66, 255} : Color{118, 224, 128, 255});
-                SDL_RenderFillRect(app->renderer, &cargo_bar);
+                app->unit_batch.push_rect(static_cast<float>(box_x + 2),
+                                          static_cast<float>(box_y + box_sz - 2),
+                                          static_cast<float>(std::max(6, box_sz - 4)), 2.0f,
+                                          is_landing ? Color{244, 178, 66, 255} : Color{118, 224, 128, 255});
             }
 
             // Micro-barras de moral y salud solo cuando el ejército está identificado (niebla de guerra).
@@ -10500,12 +11033,10 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                 const Color m_col = (a.morale >= 65) ? Color{116, 212, 130, 235}
                                   : (a.morale >= 35) ? Color{242, 192, 86, 235}
                                                      : Color{236, 98, 84, 235};
-                const SDL_Rect m_bg{box_x, box_y + box_sz + 1, box_sz, 2};
-                set_color(app->renderer, Color{12, 16, 20, 220});
-                SDL_RenderFillRect(app->renderer, &m_bg);
-                const SDL_Rect m_fg{box_x, box_y + box_sz + 1, m_w, 2};
-                set_color(app->renderer, m_col);
-                SDL_RenderFillRect(app->renderer, &m_fg);
+                app->unit_batch.push_rect(static_cast<float>(box_x), static_cast<float>(box_y + box_sz + 1),
+                                          static_cast<float>(box_sz), 2.0f, Color{12, 16, 20, 220});
+                app->unit_batch.push_rect(static_cast<float>(box_x), static_cast<float>(box_y + box_sz + 1),
+                                          static_cast<float>(m_w), 2.0f, m_col);
 
                 if (cur_lod == engine::runtime::LodLevel::Lod0_VeryClose) {
                     std::int64_t hp_cur = 0;
@@ -10520,12 +11051,10 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                                            ? static_cast<int>(std::clamp((hp_cur * 100LL) / hp_max, 0LL, 100LL))
                                            : 100;
                     const int h_w = std::clamp((hp_pct * box_sz) / 100, 1, box_sz);
-                    const SDL_Rect h_bg{box_x, box_y + box_sz + 4, box_sz, 2};
-                    set_color(app->renderer, Color{12, 16, 20, 220});
-                    SDL_RenderFillRect(app->renderer, &h_bg);
-                    const SDL_Rect h_fg{box_x, box_y + box_sz + 4, h_w, 2};
-                    set_color(app->renderer, Color{108, 206, 228, 235});
-                    SDL_RenderFillRect(app->renderer, &h_fg);
+                    app->unit_batch.push_rect(static_cast<float>(box_x), static_cast<float>(box_y + box_sz + 4),
+                                              static_cast<float>(box_sz), 2.0f, Color{12, 16, 20, 220});
+                    app->unit_batch.push_rect(static_cast<float>(box_x), static_cast<float>(box_y + box_sz + 4),
+                                              static_cast<float>(h_w), 2.0f, Color{108, 206, 228, 235});
                 }
             }
 
@@ -10533,31 +11062,25 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
             const int dot_x = box_x + box_sz - 4;
             const int dot_y = box_y + 1;
             if (a.state == engine::military::OperationalState::InCombat) {
-                const SDL_Rect dot{dot_x, dot_y, 3, 3};
-                set_color(app->renderer, Color{240, 74, 62, 255});
-                SDL_RenderFillRect(app->renderer, &dot);
+                app->unit_batch.push_rect(static_cast<float>(dot_x), static_cast<float>(dot_y),
+                                          3.0f, 3.0f, Color{240, 74, 62, 255});
             } else if (a.bombard_active) {
-                const SDL_Rect dot{dot_x, dot_y, 3, 3};
-                set_color(app->renderer, Color{242, 108, 56, 255});
-                SDL_RenderFillRect(app->renderer, &dot);
+                app->unit_batch.push_rect(static_cast<float>(dot_x), static_cast<float>(dot_y),
+                                          3.0f, 3.0f, Color{242, 108, 56, 255});
             } else if (army_identified && a.delay_event_id != engine::simulation::kInvalidEventId && a.delay_until_time > sim_now) {
-                const SDL_Rect dot{dot_x, dot_y, 3, 3};
-                set_color(app->renderer, Color{236, 176, 64, 255});
-                SDL_RenderFillRect(app->renderer, &dot);
+                app->unit_batch.push_rect(static_cast<float>(dot_x), static_cast<float>(dot_y),
+                                          3.0f, 3.0f, Color{236, 176, 64, 255});
             } else if (army_identified && a.forced_march) {
-                const SDL_Rect dot{dot_x, dot_y, 3, 3};
-                set_color(app->renderer, Color{248, 194, 68, 255});
-                SDL_RenderFillRect(app->renderer, &dot);
+                app->unit_batch.push_rect(static_cast<float>(dot_x), static_cast<float>(dot_y),
+                                          3.0f, 3.0f, Color{248, 194, 68, 255});
             } else if (a.state == engine::military::OperationalState::InTransit) {
-                const SDL_Rect dot{dot_x, dot_y, 3, 3};
-                set_color(app->renderer, Color{108, 212, 240, 255});
-                SDL_RenderFillRect(app->renderer, &dot);
+                app->unit_batch.push_rect(static_cast<float>(dot_x), static_cast<float>(dot_y),
+                                          3.0f, 3.0f, Color{108, 212, 240, 255});
             } else if (army_identified && (a.state == engine::military::OperationalState::Retreating ||
                        a.state == engine::military::OperationalState::LowSupply ||
                        is_landing)) {
-                const SDL_Rect dot{dot_x, dot_y, 3, 3};
-                set_color(app->renderer, Color{242, 168, 64, 255});
-                SDL_RenderFillRect(app->renderer, &dot);
+                app->unit_batch.push_rect(static_cast<float>(dot_x), static_cast<float>(dot_y),
+                                          3.0f, 3.0f, Color{242, 168, 64, 255});
             }
 
             // Etiqueta de composición y salud estilo Supremacy 1914 con color diplomático y bandera 10x7 integrada
@@ -10575,10 +11098,8 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                 const int bh = 13;
                 const int bx_sh = box_x + (box_sz - bw) / 2;
                 const int by_sh = std::max(oy + kTopBarHeight + 2, box_y - bh - 3);
-                SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
-                const SDL_Rect sh{bx_sh + 1, by_sh + 1, bw, bh};
-                set_color(app->renderer, Color{0, 0, 0, 125});
-                SDL_RenderFillRect(app->renderer, &sh);
+                app->unit_batch.push_rect(static_cast<float>(bx_sh + 1), static_cast<float>(by_sh + 1),
+                                          static_cast<float>(bw), static_cast<float>(bh), Color{0, 0, 0, 125});
                 const Color unk_bg = is_enemy_army ? Color{96, 24, 24, 242}
                                    : (is_ally_army ? Color{20, 62, 36, 242}
                                                    : Color{42, 48, 54, 242});
@@ -10587,17 +11108,16 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                                    : (is_ally_army ? Color{70, 152, 96, 255}
                                                    : Color{92, 104, 114, 255}));
                 const Color unk_ink = Color{240, 236, 224, 245};
-                const SDL_Rect bg{bx_sh, by_sh, bw, bh};
-                set_color(app->renderer, unk_bg);
-                SDL_RenderFillRect(app->renderer, &bg);
-                set_color(app->renderer, unk_bd);
-                SDL_RenderDrawRect(app->renderer, &bg);
+                app->unit_batch.push_rect(static_cast<float>(bx_sh), static_cast<float>(by_sh),
+                                          static_cast<float>(bw), static_cast<float>(bh), unk_bg);
+                app->unit_batch.push_outline(static_cast<float>(bx_sh), static_cast<float>(by_sh),
+                                             static_cast<float>(bw), static_cast<float>(bh), unk_bd);
                 // Bandera nacional miniatura 10x7 en el borde izquierdo interior
-                app->micro_badge_atlas.draw_mini_flag(app->renderer, a.owner_nation, bx_sh + 2, by_sh + 3, true);
-                set_color(app->renderer, Color{18, 22, 24, 230});
-                SDL_RenderDrawLine(app->renderer, bx_sh + 12, by_sh + 1, bx_sh + 12, by_sh + bh - 2);
-                app->micro_badge_atlas.draw_unit_icon(app->renderer, lead, bx_sh + kFlagSlotW + 2, by_sh + 3, unk_ink, 1);
-                draw_bitmap_text(app->renderer, bx_sh + kFlagSlotW + 13, by_sh + 3, "?", unk_ink, 1);
+                batch_push_flag(*app, a.owner_nation, bx_sh + 2, by_sh + 3, true);
+                app->unit_batch.push_rect(static_cast<float>(bx_sh + 12), static_cast<float>(by_sh + 1),
+                                          1.0f, static_cast<float>(bh - 2), Color{18, 22, 24, 230});
+                batch_push_icon(*app, lead, bx_sh + kFlagSlotW + 2, by_sh + 3, unk_ink, 1);
+                batch_push_text(*app, bx_sh + kFlagSlotW + 13, by_sh + 3, "?", unk_ink, 1);
             } else {
                 struct BadgePart {
                     engine::military::UnitType type;
@@ -10656,14 +11176,12 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                 const int bx_sh = box_x + (box_sz - bw) / 2;
                 const int by_sh = std::max(oy + kTopBarHeight + 2, box_y - bh - 3);
 
-                SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
                 // Sombra proyectada y piquito inferior hacia la unidad
-                const SDL_Rect sh{bx_sh + 1, by_sh + 1, bw, bh};
-                set_color(app->renderer, Color{0, 0, 0, 125});
-                SDL_RenderFillRect(app->renderer, &sh);
-                const SDL_Rect ptr{box_x + box_sz / 2 - 2, by_sh + bh, 4, 2};
-                set_color(app->renderer, is_sel ? kTextBrass : Color{28, 32, 34, 240});
-                SDL_RenderFillRect(app->renderer, &ptr);
+                app->unit_batch.push_rect(static_cast<float>(bx_sh + 1), static_cast<float>(by_sh + 1),
+                                          static_cast<float>(bw), static_cast<float>(bh), Color{0, 0, 0, 125});
+                app->unit_batch.push_rect(static_cast<float>(box_x + box_sz / 2 - 2),
+                                          static_cast<float>(by_sh + bh), 4.0f, 2.0f,
+                                          is_sel ? kTextBrass : Color{28, 32, 34, 240});
 
                 // Paleta diplomática de alto contraste (>7:1): propio crema, aliado verde, enemigo rojo, neutral pizarra
                 const Color card_bg = is_own_army   ? Color{235, 231, 216, 248}
@@ -10679,11 +11197,10 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                                     : is_ally_army  ? Color{244, 247, 242, 255}
                                     : is_enemy_army ? Color{253, 244, 242, 255}
                                                     : Color{236, 232, 220, 255};
-                const SDL_Rect bg{bx_sh, by_sh, bw, bh};
-                set_color(app->renderer, card_bg);
-                SDL_RenderFillRect(app->renderer, &bg);
-                set_color(app->renderer, card_bd);
-                SDL_RenderDrawRect(app->renderer, &bg);
+                app->unit_batch.push_rect(static_cast<float>(bx_sh), static_cast<float>(by_sh),
+                                          static_cast<float>(bw), static_cast<float>(bh), card_bg);
+                app->unit_batch.push_outline(static_cast<float>(bx_sh), static_cast<float>(by_sh),
+                                             static_cast<float>(bw), static_cast<float>(bh), card_bd);
 
                 // Barra de moral/salud integrada en la parte superior del globito
                 const int bar_full = std::max(1, bw - 4);
@@ -10691,29 +11208,29 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                 const Color m_col = (a.morale >= 65) ? Color{86, 176, 92, 255}
                                   : (a.morale >= 35) ? Color{226, 168, 52, 255}
                                                      : Color{214, 72, 62, 255};
-                const SDL_Rect m_bg{bx_sh + 2, by_sh + 2, bar_full, 2};
-                set_color(app->renderer, Color{24, 28, 28, 220});
-                SDL_RenderFillRect(app->renderer, &m_bg);
-                const SDL_Rect m_fg{bx_sh + 2, by_sh + 2, bar_w, 2};
-                set_color(app->renderer, m_col);
-                SDL_RenderFillRect(app->renderer, &m_fg);
+                app->unit_batch.push_rect(static_cast<float>(bx_sh + 2), static_cast<float>(by_sh + 2),
+                                          static_cast<float>(bar_full), 2.0f, Color{24, 28, 28, 220});
+                app->unit_batch.push_rect(static_cast<float>(bx_sh + 2), static_cast<float>(by_sh + 2),
+                                          static_cast<float>(bar_w), 2.0f, m_col);
 
                 // Bandera nacional miniatura 10x7 en el borde izquierdo interior + separador vertical
-                app->micro_badge_atlas.draw_mini_flag(app->renderer, a.owner_nation, bx_sh + 2, by_sh + 6, false);
-                set_color(app->renderer, Color{18, 22, 24, 220});
-                SDL_RenderDrawLine(app->renderer, bx_sh + 12, by_sh + 5, bx_sh + 12, by_sh + bh - 2);
+                batch_push_flag(*app, a.owner_nation, bx_sh + 2, by_sh + 6, false);
+                app->unit_batch.push_rect(static_cast<float>(bx_sh + 12), static_cast<float>(by_sh + 5),
+                                          1.0f, static_cast<float>(bh - 6), Color{18, 22, 24, 220});
 
                 // Iconos (desde micro-atlas VRAM) + conteo exacto por tipo
                 int cx = bx_sh + kFlagSlotW + 2;
                 for (std::size_t k = 0U; k < n_parts; ++k) {
-                    app->micro_badge_atlas.draw_unit_icon(app->renderer, parts[k].type, cx, by_sh + 6, ink_col, 1);
-                    draw_bitmap_text(app->renderer, cx + 9, by_sh + 6, qtxts[k].data(), ink_col, 1);
+                    batch_push_icon(*app, parts[k].type, cx, by_sh + 6, ink_col, 1);
+                    batch_push_text(*app, cx + 9, by_sh + 6, qtxts[k].data(), ink_col, 1);
                     cx += qw_arr[k] + 3;
                 }
 
                 // Escudo de comandante sobre la ficha (estilo Supremacy 1914) respetando niebla de guerra
                 if (a.general_id != engine::military::kInvalidGeneralId) {
                     if (const auto* gspec = engine::military::find_general_spec(a.general_id)) {
+                        // El retrato es inmediato: volcamos el lote para que quede sobre la ficha.
+                        app->unit_batch.flush(app->renderer);
                         if (cur_lod == engine::runtime::LodLevel::Lod0_VeryClose ||
                             cur_lod == engine::runtime::LodLevel::Lod1_Close ||
                             cur_lod == engine::runtime::LodLevel::Lod2_Medium) {
@@ -10747,6 +11264,8 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
         }
         }
         }
+        // Volcado del lote de unidades antes de los efectos inmediatos (3b).
+        app->unit_batch.flush(app->renderer);
         // 3b. Trazadores parabólicos y ráfagas de impacto de artillería/combate a distancia
         if (!app->bombard_fx.empty()) {
             const std::uint32_t now_ms_fx = SDL_GetTicks();
@@ -13653,6 +14172,7 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
     app->tooltip_mgr.render(app->renderer);
 
     SDL_RenderPresent(app->renderer);
+    if (capture_after_present(*app)) return false;
     return true;
 }
 

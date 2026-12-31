@@ -1,0 +1,19 @@
+IronFront render capture harness
+days_advanced=2190 advance_ms=100013
+armies_alive=246 armies_in_vector=4066 units_alive=633 provinces=146 nations=30
+focus_province=92 armies_there=7 focus=(434,276) filter_fog=off spectator=on lod4_clusters=141
+zoom lod avg_ms_per_frame frames samples
+cluster0 center=(541,234) armies=1 cam=(434,276,z1) vp=(960,490)
+1 lod4 5.601 6 178.5 clusters=141
+2 lod3 12.841 6 77.9 clusters=141
+3 lod2 17.805 6 56.2 clusters=141
+4 lod2 15.496 6 64.5 clusters=141
+5 lod1 29.235 6 34.2 clusters=141
+6 lod1 37.706 6 26.5 clusters=141
+7 lod0 54.065 6 18.5 clusters=141
+8 lod0 62.284 6 16.1 clusters=141
+9 lod0 81.645 6 12.2 clusters=141
+10 lod0 116.940 6 8.6 clusters=141
+11 lod0 144.582 6 6.9 clusters=141
+12 lod0 165.737 6 6.0 clusters=141
+batch_geometry=0 batch_ops_last_frame=1057 batch_calls_last_frame=1057 renderer_software=1

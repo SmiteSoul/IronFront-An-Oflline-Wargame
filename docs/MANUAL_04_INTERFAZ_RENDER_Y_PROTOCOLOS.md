@@ -24,6 +24,22 @@ El motor utiliza un pipeline rasterizado por software/SDL2 de estilo táctico n�
 ### 1.2 Etiquetas Curvas de Naciones (Estilo *HOI4* — Chamfer + PCA)
 - Para dibujar títulos como `ALEMANIA` sobre territorios irregulares, el motor calcula la envolvente del país, aplica suavizado **Chamfer** y orienta el eje principal mediante **PCA** (*Principal Component Analysis*), trazando el texto curvado siguiendo el esqueleto geométrico del territorio en lugar de cajas horizontales rígidas.
 
+### 1.3 Batching de la Capa de Unidades (`UnitSpriteAtlas` + `UnitRenderBatch`)
+Para que miles de unidades en lategame no saturen la CPU con miles de llamadas SDL por frame, la capa de ejércitos se dibuja por lotes sin cambiar una sola línea de píxel respecto al dibujo inmediato anterior:
+
+- **`UnitSpriteAtlas`** (`lod_renderer.hpp`): textura única estática de celdas `24×24` — 13 tipos de unidad (columnas) × hasta 64 naciones (filas), tinte nacional **horneado** reutilizando `resolve_unit_sprite_pixel`. Sustituye a `UnitSpriteTextureCache` (tope de 256 texturas frente a ~390 combinaciones 13×30: evacuaba a mitad de partida).
+- **`UnitRenderBatch`**: acumula ops (Sprite / Color / Flag / Icon / Glyph) en buffers reutilizables y las vuelca en orden `Sprite → Color → Flag → Icon → Glyph`. Con `SDL_RenderGeometry` activa son ~5 draw calls por frame (verificado: 1057 ops → 5 calls con geometría forzada); sin ella degrada a bucle `RenderCopy`/`FillRect` sobre el atlas. Solo quedan fuera el retrato de general (`draw_general_portrait_pixel`) y los trazadores de efectos, con `flush` previo.
+- **Sonda de compatibilidad**: en `on_init` se prueba `SDL_RenderGeometry` sobre un target 4×4; agravante: el renderer software la desactiva salvo `IF_FORCE_GEOMETRY=1`. En Emscripten no se asume soporte: si la sonda falla, se usa el camino inmediato sobre atlas.
+- **Pasada única + gate de frame sucio**: `build_army_placements` calcula en una sola pasada slot de reserva de etiquetas (sin filtro de niebla) y slot de dibujo (identificados/visibles). En pausa con nada cambiando (cámara/zoom/ratón/input/sim-time/toasts/pulsos/bombardeos/drag/timers), `draw_frame` se salta entera.
+- **Invariante visual**: road-pin, sprites/badges por LOD, sub-sprites LOD0, barras cargo/moral/HP, dots de estado, globitos (conocido con bandera 10×7, icono+conteos y barra moral integrada; desconocido con `?`), clústeres LOD4 y retrato/pip de general se conservan **idénticos**. Nada se agrupa ni se oculta: lo único que cambia es el número de llamadas SDL.
+- **Bug preexistente corregido**: la sección de ejércitos vivía dentro de `if (!is_lod4_clean)`, así que su branch LOD4 nunca se ejecutaba y a zoom mínimo no se veía ninguna unidad. Ahora los clústeres continentales se dibujan antes del bloque (conservando el resto del LOD4 limpio: etiquetas de país + clústeres) y `rebuild_lod4_clusters` se dispara al entrar en LOD4 por zoom de ratón.
+
+### 1.4 Harness de Captura de Desarrollo (`IF_CAPTURE_DIR`)
+- Variables: `IF_CAPTURE_DIR` (destino), `IF_CAPTURE_DAYS` (avance espectador sin fog, paso 6 h), `IF_CAPTURE_FRAMES` (muestras por zoom, defecto 6), `IF_FORCE_GEOMETRY` (fuerza `SDL_RenderGeometry` también en renderer software).
+- Centra la cámara en la provincia con más ejércitos no navales y captura BMP 960×540 en zooms 1..12 + `perf_report.txt` (ms/frame por zoom, `batch_geometry`, `batch_ops_last_frame`, `batch_calls_last_frame`, `renderer_software`, `lod4_clusters`, línea `cluster0` con centro/cámara/viewport).
+- Ruta headless probada: driver SDL `offscreen` + `SDL_RenderReadPixels` (sin Xvfb). Serie vigente en `docs/perf-screenshots/` (contact sheet + informes baseline/batch).
+- Nota de medición: en sandbox sin GPU todo es renderer software — `SDL_RenderGeometry` no acelera ahí (la rasterización CPU domina); la ganancia real se mide en el conteo de llamadas (1057→5) y en hardware acelerado.
+
 ---
 
 ## 2. Gestión de Regimientos por Dominio (`army_ui.hpp`) y Modos de Objetivo (`MilTargetMode`)
