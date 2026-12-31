@@ -1405,7 +1405,7 @@ bool MilitarySystem::join_active_battle_or_engage(Army& army, std::uint16_t fina
     if (world_ == nullptr || final_pid >= world_->provinces.size()) return false;
     float ax = 0.0f, ay = 0.0f;
     army_world_position(army, now, ax, ay);
-    const float join_r = config_.road_contact_radius_px + 4.0f;
+    const float join_r = config_.road_contact_radius_px;
     const float join_r2 = join_r * join_r;
 
     ActiveBattle* active_b = nullptr;
@@ -3693,7 +3693,7 @@ void MilitarySystem::handle_road_contact(
     army_world_position(*army, now, ax, ay);
     army_world_position(*other, now, bx, by);
     const float dist = std::hypot(bx - ax, by - ay);
-    if (dist > config_.road_contact_radius_px + 3.0f) {
+    if (dist > config_.road_contact_radius_px + 1.0f) {
         if (army->domain == UnitDomain::Naval) {
             schedule_naval_contact_checks(*army, now);
         } else {
@@ -7152,7 +7152,7 @@ void MilitarySystem::resolve_post_battle_province_control(
     // 1. Si aún existen otros ejércitos enemigos vivos en el mismo punto/provincia, encadenar combate.
     if (province_id < world_->provinces.size() || winner->domain == UnitDomain::Naval) {
         const float skirmish_r2 =
-            (config_.road_contact_radius_px + 4.0f) * (config_.road_contact_radius_px + 4.0f);
+            config_.road_contact_radius_px * config_.road_contact_radius_px;
         for (const Army& cand : armies_) {
             if (!cand.is_alive() || cand.id == winner->id) continue;
             if (cand.domain != winner->domain) continue;
@@ -7828,7 +7828,7 @@ void MilitarySystem::handle_move_arrive(
     bool near_city_center = !stopped_at_road_point;
     if (stopped_at_road_point && world_ != nullptr && final_pid < world_->provinces.size()) {
         const auto& fp = world_->provinces[final_pid];
-        const float r_city = config_.road_contact_radius_px + 4.0f;
+        const float r_city = config_.road_contact_radius_px;
         const float dx = army->road_hold_x - fp.center_x;
         const float dy = army->road_hold_y - fp.center_y;
         near_city_center = ((dx * dx + dy * dy) <= r_city * r_city);
@@ -7841,7 +7841,7 @@ void MilitarySystem::handle_move_arrive(
     float meet_x = stopped_at_road_point ? army->road_hold_x : 0.0f;
     float meet_y = stopped_at_road_point ? army->road_hold_y : 0.0f;
     if (world_ != nullptr && final_pid < world_->provinces.size()) {
-        const float hit_r2 = (config_.road_contact_radius_px + 4.0f) * (config_.road_contact_radius_px + 4.0f);
+        const float hit_r2 = config_.road_contact_radius_px * config_.road_contact_radius_px;
         const float ref_x = stopped_at_road_point ? army->road_hold_x : world_->provinces[final_pid].center_x;
         const float ref_y = stopped_at_road_point ? army->road_hold_y : world_->provinces[final_pid].center_y;
         meet_x = ref_x;
@@ -10606,7 +10606,7 @@ void MilitarySystem::execute_disembark_transfer(
     if (landed != nullptr && landed->is_alive()) {
         trigger_neutral_trespass_if_needed(landed->owner_nation, op.province_id);
         std::uint32_t enemy_land_id = kInvalidMilitaryId;
-        const float amph_r2 = (config_.road_contact_radius_px + 4.0f) * (config_.road_contact_radius_px + 4.0f);
+        const float amph_r2 = config_.road_contact_radius_px * config_.road_contact_radius_px;
         const auto& op_prov = world_->provinces[op.province_id];
         for (const Army& cand : armies_) {
             if (!cand.is_alive() || cand.id == landed->id ||
