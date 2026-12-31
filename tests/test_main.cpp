@@ -33,6 +33,7 @@ void test_movement_supremacy_anti_p2w(TestContext& ctx);
 void test_military_orders_capabilities_prompt15(TestContext& ctx);
 void test_military_disembark_flows(TestContext& ctx);
 void test_military_ranged_x3_naval_edges_and_cruiser_balance(TestContext& ctx);
+void test_military_no_long_range_join_battle(TestContext& ctx);
 void test_nation_elimination_spoils_and_systems(TestContext& ctx);
 void test_ai_doctrine_diplomacy_and_fog_of_war(TestContext& ctx);
 void test_ai_twelve_strategic_scenarios(TestContext& ctx);
@@ -89,6 +90,7 @@ int main() {
         {"military.orders_and_capabilities_prompt15", engine::tests::test_military_orders_capabilities_prompt15},
         {"military.disembark_flows", engine::tests::test_military_disembark_flows},
         {"military.ranged_x3_naval_edges_cruiser_balance", engine::tests::test_military_ranged_x3_naval_edges_and_cruiser_balance},
+        {"military.no_long_range_join_battle", engine::tests::test_military_no_long_range_join_battle},
         {"military.nation_elimination_spoils_and_systems", engine::tests::test_nation_elimination_spoils_and_systems},
         {"ai.doctrine_diplomacy_and_fog_of_war", engine::tests::test_ai_doctrine_diplomacy_and_fog_of_war},
         {"ai.twelve_strategic_scenarios", engine::tests::test_ai_twelve_strategic_scenarios},

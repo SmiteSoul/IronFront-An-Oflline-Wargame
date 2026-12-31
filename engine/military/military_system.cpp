@@ -1455,9 +1455,17 @@ bool MilitarySystem::join_active_battle_or_engage(Army& army, std::uint16_t fina
         } else {
             if (Army* def = find_army_mut(active_b->defender_army_id)) {
                 if (def->is_alive() && are_nations_hostile(army.owner_nation, def->owner_nation)) {
-                    start_battle(army.id, def->id, final_pid, now, false,
-                                 active_b->is_road_skirmish, active_b->battle_x, active_b->battle_y);
-                    return true;
+                    // Exigir proximidad física REAL con el defensor: estar cerca del punto de
+                    // la batalla no basta si el defensor está mucho más lejos (escaramuza en carretera).
+                    float def_x = 0.0f, def_y = 0.0f;
+                    army_world_position(*def, now, def_x, def_y);
+                    const float ddx = ax - def_x;
+                    const float ddy = ay - def_y;
+                    if ((ddx * ddx + ddy * ddy) <= join_r2) {
+                        start_battle(army.id, def->id, final_pid, now, false,
+                                     active_b->is_road_skirmish, active_b->battle_x, active_b->battle_y);
+                        return true;
+                    }
                 }
             }
         }
@@ -7180,6 +7188,18 @@ void MilitarySystem::resolve_post_battle_province_control(
                     const float dx = cx - pr.center_x;
                     const float dy = cy - pr.center_y;
                     same_spot = ((dx * dx + dy * dy) <= skirmish_r2);
+                }
+            }
+            if (same_spot && winner->domain == UnitDomain::Land) {
+                // Proximidad física REAL entre ambos ejércitos: el punto de referencia
+                // (centro de provincia o punto de la batalla previa) no basta para encadenar.
+                float wx = 0.0f, wy = 0.0f, cxp = 0.0f, cyp = 0.0f;
+                army_world_position(*winner, now, wx, wy);
+                army_world_position(cand, now, cxp, cyp);
+                const float ddx = cxp - wx;
+                const float ddy = cyp - wy;
+                if ((ddx * ddx + ddy * ddy) > skirmish_r2) {
+                    continue;
                 }
             }
             if (same_spot) {
