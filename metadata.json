@@ -1,0 +1,8 @@
+{
+  "name": "Remix 12 CoreForge C++17 Engine Foundation",
+  "description": "Minimal, modular, single-threaded C++17 software engine foundation targeting Windows 7 SP1 x86 (32-bit) with future Emscripten WebAssembly support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
