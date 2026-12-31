@@ -102,6 +102,7 @@ if(ENGINE_BUILD_SDL_APP)
         engine/economy/economy_system.cpp
         engine/economy/world_market.cpp
         engine/military/military_data.cpp
+        engine/military/generals_data.cpp
         engine/military/naval_graph.cpp
         engine/military/military_system.cpp
         engine/ai/doctrine_manager.cpp
@@ -126,6 +127,9 @@ if(ENGINE_BUILD_SDL_APP)
         engine/runtime/coalitions_ui.cpp
         engine/runtime/intel_ui.cpp
         engine/runtime/army_ui.cpp
+        engine/runtime/combat_ui.cpp
+        engine/runtime/generals_ui.cpp
+        engine/runtime/quick_build_ui.cpp
         engine/runtime/iron_front_main.cpp
     )
     target_link_libraries(iron_front PRIVATE engine_core)
