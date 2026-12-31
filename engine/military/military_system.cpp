@@ -1787,11 +1787,20 @@ float MilitarySystem::unit_bombard_range_px(UnitType type) const noexcept {
         if (type == UnitType::Artillery && config_.artillery_range_px > 0.0f) return config_.artillery_range_px * 3.0f;
         if (type == UnitType::RailroadGun && config_.railroad_gun_range_px > 0.0f) return config_.railroad_gun_range_px * 3.0f;
         if ((type == UnitType::Cruiser || type == UnitType::Battleship) && config_.naval_bombard_range_px > 0.0f) {
-            return config_.naval_bombard_range_px * 3.0f;
+            return std::max(config_.naval_bombard_range_px * 3.0f, 18.0f);
         }
         const float km = unit_bombard_range_km(type);
         if (km > 0.0f) {
-            return geo_scale_.km_to_map_px(km);
+            const float px = geo_scale_.km_to_map_px(km);
+            if (type == UnitType::Cruiser || type == UnitType::Battleship) {
+                return std::max(px, 18.0f);
+            }
+            if ((type == UnitType::Fighter || type == UnitType::Bomber) &&
+                world_ != nullptr && world_->provinces.size() > 40U) {
+                const float factor = (type == UnitType::Bomber) ? 1.5f : 1.4f;
+                return geo_scale_.km_to_map_px(km * factor);
+            }
+            return px;
         }
     }
     const float art_r = (config_.artillery_range_px > 0.0f)
@@ -2028,7 +2037,8 @@ bool MilitarySystem::can_step_between(
     if (domain == UnitDomain::Air) {
         if (geo_scale_.is_bound_to_projection()) {
             const double d_km = province_dist_km(from_pid, to_pid);
-            return d_km <= 350.0;
+            const double max_hop_km = (world_->provinces.size() > 40U) ? 525.0 : 350.0;
+            return d_km <= max_hop_km;
         }
         return dist <= static_cast<float>(config_.max_air_hop_distance_px);
     }
@@ -2085,10 +2095,9 @@ bool MilitarySystem::can_step_between_for_army(
         }
     }
     if (army.domain == UnitDomain::Air && is_observation_balloon_only(army)) {
-        // Los globos de observación son cautivos: solo desplazamientos cortos (<= 110 px).
-        if (out_dist_px > 110.0f) {
-            return false;
-        }
+        // Los globos de observación acompañan al ejército por tierra entre provincias adyacentes,
+        // sin quedar bloqueados en provincias grandes (ej. Marruecos) por el tope de salto corto.
+        return can_step_between(UnitDomain::Land, from_pid, to_pid, out_dist_px);
     }
     return true;
 }
@@ -3239,7 +3248,7 @@ core::Error MilitarySystem::find_route(
             break;
         }
 
-        if (army->domain == UnitDomain::Land) {
+        if (army->domain == UnitDomain::Land || is_observation_balloon_only(*army)) {
             for (const world::ProvinceNeighbor& nb : world_->provinces[u].neighbors) {
                 const std::uint16_t v = nb.province_id;
                 float d = 0.0f;
@@ -4233,9 +4242,9 @@ core::Error MilitarySystem::issue_move_order(
     std::int64_t total_sec = 0;
     const core::Error rerr = find_route(army_id, destination_province, route, total_dist, total_sec);
     if (!rerr.is_ok()) {
-        // Embarque automático (Supremacy 1914): si es unidad terrestre y no hay ruta por tierra,
-        // intentar cruce marítimo automático mediante transporte temporal.
-        if (army->domain == UnitDomain::Land &&
+        // Embarque automático (Supremacy 1914): unidades terrestres y globos de observación
+        // sin ruta por tierra cruzan estrechos/mares mediante transporte temporal.
+        if ((army->domain == UnitDomain::Land || is_observation_balloon_only(*army)) &&
             destination_province != army->location_province &&
             destination_province < world_->provinces.size()) {
             std::uint16_t embark_pid = world::kNoProvince;
@@ -5815,15 +5824,21 @@ bool MilitarySystem::is_province_in_air_range(
             return province_dist_km(base_pid, target_province) <= static_cast<double>(unit_view_range_km(UnitType::ObservationBalloon));
         }
         float min_air_km = std::numeric_limits<float>::max();
+        bool has_bomber = false;
         for (const UnitGroup& g : army->units) {
             if (g.quantity > 0 && g.hp_total > 0) {
+                if (g.type == UnitType::Bomber) has_bomber = true;
                 const float r = air_operational_range_km(g.type);
                 if (r > 0.0f && r < min_air_km) {
                     min_air_km = r;
                 }
             }
         }
-        const double max_km = (min_air_km == std::numeric_limits<float>::max()) ? 250.0 : static_cast<double>(min_air_km);
+        double max_km = (min_air_km == std::numeric_limits<float>::max()) ? 250.0 : static_cast<double>(min_air_km);
+        if (world_->provinces.size() > 40U) {
+            // Margen operativo en mapas continentales para cruzar el Canal de la Mancha (Normandía/Flandes/Irlanda -> Inglaterra).
+            max_km *= has_bomber ? 1.5 : 1.4;
+        }
         return province_dist_km(base_pid, target_province) <= max_km;
     }
     const float max_dist = is_observation_balloon_only(*army)
@@ -5844,7 +5859,7 @@ core::Error MilitarySystem::issue_air_patrol_order(
         return core::Error::make(core::ErrorCode::InvalidArgument, "Provincia objetivo inválida");
     }
     if (is_observation_balloon_only(*army) && target_province != army->location_province &&
-        province_dist_px(*world_, army->location_province, target_province) > 110.0f) {
+        !is_province_in_air_range(army_id, target_province)) {
         return core::Error::make(core::ErrorCode::InvalidState, "El globo cautivo no puede patrullar a larga distancia");
     }
     if (!is_province_in_air_range(army_id, target_province)) {
@@ -5856,7 +5871,7 @@ core::Error MilitarySystem::issue_air_patrol_order(
     army->air_mission = AirMission::Patrol;
     army->air_mission_province = target_province;
     army->patrol_radius_px = clamp_i32(radius_px, 40, config_.air_resupply_range_px);
-    if (target_province != army->location_province && !is_observation_balloon_only(*army)) {
+    if (target_province != army->location_province) {
         issue_move_order(army_id, target_province);
     }
     set_status_message("%s en patrulla aérea sobre %s.",
@@ -6654,8 +6669,9 @@ bool MilitarySystem::execute_bombard_salvo(
     bool in_range = (target_dist <= max_range_px + 1.0f);
     if (!in_range && atk.domain == UnitDomain::Air && target_province < world_->provinces.size() &&
         atk.location_province < world_->provinces.size()) {
-        in_range = province_dist_px(*world_, atk.location_province, target_province) <=
-                   static_cast<float>(config_.max_air_hop_distance_px);
+        in_range = is_province_in_air_range(atk.id, target_province) ||
+                   province_dist_px(*world_, atk.location_province, target_province) <=
+                       static_cast<float>(config_.max_air_hop_distance_px);
     }
     if (!in_range) {
         if (out_err != nullptr) *out_err = core::Error::make(core::ErrorCode::InvalidState, "Objetivo fuera de alcance");
@@ -6730,8 +6746,40 @@ bool MilitarySystem::execute_bombard_salvo(
     if (atk.domain == UnitDomain::Air) {
         atk.air_autonomy_pct = clamp_i32(atk.air_autonomy_pct - config_.air_fuel_burn_strike, 0, 100);
         const std::int32_t intercept_dmg = try_air_intercept_strike(atk, safe_tpid, now);
+        std::int32_t aa_counter_dmg = 0;
+        if (def->domain != UnitDomain::Air) {
+            std::int32_t aa_raw = 0;
+            for (const UnitGroup& dg : def->units) {
+                if (dg.quantity <= 0 || dg.hp_total <= 0) continue;
+                const UnitDefinition& ddef = unit_def(config_, dg.type);
+                if (ddef.air_attack_bonus_pct > 0) {
+                    const std::int32_t base_aa = std::max(ddef.attack, ddef.defense);
+                    aa_raw += (dg.quantity * base_aa * ddef.air_attack_bonus_pct) / 100;
+                }
+            }
+            // Sumar defensa AA de globos cautivos u otras unidades amigas estacionadas en la misma provincia.
+            for (const Army& ally : armies_) {
+                if (!ally.is_alive() || ally.id == def->id || ally.owner_nation != def->owner_nation) continue;
+                if (ally.location_province != safe_tpid) continue;
+                for (const UnitGroup& ag : ally.units) {
+                    if (ag.quantity <= 0 || ag.hp_total <= 0) continue;
+                    const UnitDefinition& adef = unit_def(config_, ag.type);
+                    if (adef.air_attack_bonus_pct > 0 && ag.type == UnitType::ObservationBalloon) {
+                        aa_raw += (ag.quantity * adef.defense * adef.air_attack_bonus_pct) / 100;
+                    }
+                }
+            }
+            if (aa_raw > 0) {
+                aa_counter_dmg = std::min<std::int32_t>(
+                    65,
+                    std::max<std::int32_t>(1, (aa_raw * config_.damage_scale_pct) / 160));
+            }
+        }
+        const std::int32_t total_air_ret = intercept_dmg + aa_counter_dmg;
+        if (total_air_ret > 0) {
+            apply_damage_to_army(atk, total_air_ret, intercept_losses);
+        }
         if (intercept_dmg > 0) {
-            apply_damage_to_army(atk, intercept_dmg, intercept_losses);
             damage = (damage * (100 - config_.interceptor_damage_reduction_pct)) / 100;
         }
     }
@@ -8970,6 +9018,7 @@ void MilitarySystem::update_supply_range_flags() noexcept {
 void MilitarySystem::run_air_ops_tick_now(simulation::WorldTime now) noexcept {
     if (world_ == nullptr) return;
     update_supply_range_flags();
+    std::vector<std::uint32_t> patrol_strike_ids;
     for (Army& a : armies_) {
         if (!a.is_alive()) continue;
 
@@ -8988,8 +9037,18 @@ void MilitarySystem::run_air_ops_tick_now(simulation::WorldTime now) noexcept {
         if (is_balloon) {
             a.air_autonomy_pct = 100;
             if (a.location_province < world_->provinces.size()) {
+                emit_recon_from_province(a.owner_nation, a.location_province, now);
                 for (const world::ProvinceNeighbor& nb : world_->provinces[a.location_province].neighbors) {
                     emit_recon_from_province(a.owner_nation, nb.province_id, now);
+                }
+                if (geo_scale_.is_bound_to_projection()) {
+                    const double bal_km = static_cast<double>(unit_view_range_km(UnitType::ObservationBalloon));
+                    for (const world::Province& pr : world_->provinces) {
+                        if (pr.id != a.location_province &&
+                            province_dist_km(a.location_province, pr.id) <= bal_km) {
+                            emit_recon_from_province(a.owner_nation, pr.id, now);
+                        }
+                    }
                 }
             }
             continue;
@@ -9011,6 +9070,9 @@ void MilitarySystem::run_air_ops_tick_now(simulation::WorldTime now) noexcept {
             for (const world::ProvinceNeighbor& nb : world_->provinces[center].neighbors) {
                 emit_recon_from_province(a.owner_nation, nb.province_id, now);
             }
+            if (!a.bombard_active && a.air_autonomy_pct > config_.air_rtb_threshold_pct) {
+                patrol_strike_ids.push_back(a.id);
+            }
         } else if (a.air_mission == AirMission::Intercept) {
             a.air_autonomy_pct = clamp_i32(a.air_autonomy_pct - (config_.air_fuel_burn_intercept_per_h / 2), 0, 100);
         } else if (at_friendly_base) {
@@ -9031,6 +9093,62 @@ void MilitarySystem::run_air_ops_tick_now(simulation::WorldTime now) noexcept {
             }
         }
     }
+
+    // Ataques autónomos de patrulla aérea (Supremacy 1914): Bombarderos y Cazas en Patrol
+    // atacan objetivos hostiles dentro de su círculo de patrulla y alcance operativo.
+    for (std::uint32_t wing_id : patrol_strike_ids) {
+        Army* wing = find_army_mut(wing_id);
+        if (wing == nullptr || !wing->is_alive() || wing->domain != UnitDomain::Air) continue;
+        if (wing->air_mission != AirMission::Patrol || wing->air_autonomy_pct <= config_.air_rtb_threshold_pct) continue;
+        bool has_bomber = false;
+        for (const UnitGroup& g : wing->units) {
+            if (g.quantity > 0 && g.hp_total > 0 && g.type == UnitType::Bomber) {
+                has_bomber = true;
+                break;
+            }
+        }
+        const std::uint16_t center = (wing->air_mission_province < world_->provinces.size())
+                                         ? wing->air_mission_province
+                                         : wing->location_province;
+        if (center >= world_->provinces.size()) continue;
+        const float pat_r = static_cast<float>(std::max<std::int32_t>(40, wing->patrol_radius_px));
+        const float cx = world_->provinces[center].center_x;
+        const float cy = world_->provinces[center].center_y;
+
+        std::uint32_t best_tgt_id = kInvalidMilitaryId;
+        std::uint16_t best_tgt_pid = world::kNoProvince;
+        std::int32_t best_prio = -1;
+        float best_d = std::numeric_limits<float>::max();
+        for (const Army& cand : armies_) {
+            if (!cand.is_alive() || !are_nations_hostile(wing->owner_nation, cand.owner_nation)) continue;
+            if (!has_bomber && cand.domain != UnitDomain::Air && !is_observation_balloon_only(cand) &&
+                cand.location_province != center) {
+                continue;
+            }
+            float tx = 0.0f, ty = 0.0f;
+            army_world_position(cand, now, tx, ty);
+            const float d_pat = std::hypot(tx - cx, ty - cy);
+            if (cand.location_province != center && d_pat > pat_r) continue;
+            if (cand.location_province < world_->provinces.size() &&
+                !is_province_in_air_range(wing_id, cand.location_province)) {
+                continue;
+            }
+            std::int32_t prio = 1;
+            if (cand.domain == UnitDomain::Naval && cand.is_carrying_troops()) prio = 4;
+            else if (!has_bomber && cand.domain == UnitDomain::Air) prio = 3;
+            else if (has_bomber && cand.domain != UnitDomain::Air) prio = 3;
+            if (prio > best_prio || (prio == best_prio && d_pat < best_d)) {
+                best_prio = prio;
+                best_d = d_pat;
+                best_tgt_id = cand.id;
+                best_tgt_pid = (cand.location_province < world_->provinces.size()) ? cand.location_province : center;
+            }
+        }
+        if (best_tgt_id != kInvalidMilitaryId && best_tgt_pid < world_->provinces.size()) {
+            execute_bombard_salvo(*wing, best_tgt_pid, best_tgt_id, true, now, nullptr, nullptr);
+        }
+    }
+
     run_auto_artillery_fire(now);
 
     // Recuperación horaria de moral, organización y salud (curación) para tropas abastecidas.
@@ -9407,7 +9525,8 @@ core::Error MilitarySystem::order_embark(
     }
     Army* land = find_army_mut(land_army_id);
     Army* fleet = find_army_mut(transport_army_id);
-    if (land == nullptr || !land->is_alive() || land->domain != UnitDomain::Land) {
+    if (land == nullptr || !land->is_alive() ||
+        (land->domain != UnitDomain::Land && !is_observation_balloon_only(*land))) {
         ++diagnostics_.embark_rejected;
         return core::Error::make(core::ErrorCode::InvalidArgument, "Ejército terrestre no válido para embarque");
     }
@@ -9762,7 +9881,8 @@ bool MilitarySystem::plan_auto_sea_crossing(
     out_land_route.clear();
     out_total_sec = 0;
 
-    if (world_ == nullptr || army.domain != UnitDomain::Land ||
+    if (world_ == nullptr ||
+        (army.domain != UnitDomain::Land && !is_observation_balloon_only(army)) ||
         army.location_province >= world_->provinces.size() ||
         dest_pid >= world_->provinces.size() ||
         !naval_graph_.is_built()) {
@@ -10580,7 +10700,15 @@ void MilitarySystem::execute_disembark_transfer(
         orig_land->units = std::move(landed_groups);
         landed_id = orig_land->id;
     } else {
-        create_empty_army(saved_owner, op.province_id, UnitDomain::Land,
+        bool all_balloon = !landed_groups.empty();
+        for (const UnitGroup& lg : landed_groups) {
+            if (lg.type != UnitType::ObservationBalloon) {
+                all_balloon = false;
+                break;
+            }
+        }
+        create_empty_army(saved_owner, op.province_id,
+                          all_balloon ? UnitDomain::Air : UnitDomain::Land,
                           full_unload ? saved_name.c_str() : nullptr, landed_id);
         Army* nl = find_army_mut(landed_id);
         if (nl != nullptr) {

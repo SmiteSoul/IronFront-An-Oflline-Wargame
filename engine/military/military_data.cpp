@@ -231,20 +231,20 @@ MilitaryConfig make_default_military_config() noexcept {
     };
 
     // Globo cautivo de observación: desbloqueado en el Día 4 de campaña.
-    // Sin ataque ofensivo; revela tropas adyacentes y mejora la precisión de artillería amiga.
+    // Sin ataque ofensivo; revela tropas en 300 km, mejora la artillería amiga y aporta defensa antiaérea.
     cfg.units[static_cast<std::size_t>(UnitType::ObservationBalloon)] = UnitDefinition{
         UnitType::ObservationBalloon, UnitDomain::Air,
         "Globo de observación", "GLO",
-        "Reconocimiento cautivo (Día 4+). Detecta fuerzas vecinas y corrige tiro de artillería.",
+        "Reconocimiento cautivo (Día 4+). Detecta fuerzas en 300 km, corrige tiro de artillería y defiende contra aviones.",
         false, false,
-        45,
+        80,
         0,
-        4,
+        12,
         1.91f, // 21 km/h (Supremacy 1914 canónico)
-        1, // Radio de observación adyacente (no bombardea)
-        0, 0,
+        1, // Radio de observación (no bombardea)
+        40, 0, // Defensa antiaérea pasiva (+40%)
         172800, // 48 h / 2 d en Fábrica Nv 1 (mitad del canónico)
-        0, 0,
+        0, 1, // Embarcable en transportes (peso 1) para cruzar estrechos como Gibraltar
         {0, 0, 12, 4, 2, 0, 6, 40},
         {0, 0, 0, 0, 0, 0, 1, 1}
     };

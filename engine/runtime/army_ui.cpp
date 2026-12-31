@@ -151,6 +151,21 @@ void handle_army_ui_click(
     }
 
     if (ui.tab == ArmyUiTab::Details) {
+        const bool is_naval = (sa->domain == military::UnitDomain::Naval);
+        const bool is_air = (sa->domain == military::UnitDomain::Air);
+        const bool is_balloon = is_air && ctx.mil->is_observation_balloon_only(*sa);
+        const bool is_aircraft = is_air && !is_balloon;
+        const bool has_ranged = (ctx.mil->army_bombard_range_px(aid) > 1.0f);
+        bool has_fighter = false;
+        if (is_aircraft) {
+            for (const auto& ug : sa->units) {
+                if (ug.quantity > 0 && ug.type == military::UnitType::Fighter) {
+                    has_fighter = true;
+                    break;
+                }
+            }
+        }
+
         if (sa->general_id != military::kInvalidGeneralId &&
             hit(lx, ly, kWinX + 428, kWinY + 114, 86, 22)) {
             const auto err = ctx.mil->recall_general(sa->owner_nation, sa->general_id);
@@ -161,23 +176,249 @@ void handle_army_ui_click(
             }
             return;
         }
-        // Postura táctica (Pasiva / Defensiva / Ofensiva)
-        for (int pi = 0; pi < 3; ++pi) {
-            if (hit(lx, ly, kWinX + 544 + pi * 102, kWinY + 120, 96, 24)) {
-                const auto p = static_cast<military::CombatPosture>(pi);
-                ctx.mil->set_combat_posture(aid, p);
-                set_status(ui, "Postura táctica actualizada.");
-                return;
+        // Postura táctica (solo Tierra y Naval; los escuadrones aéreos usan misión).
+        if (!is_air) {
+            for (int pi = 0; pi < 3; ++pi) {
+                if (hit(lx, ly, kWinX + 544 + pi * 102, kWinY + 120, 96, 24)) {
+                    const auto p = static_cast<military::CombatPosture>(pi);
+                    ctx.mil->set_combat_posture(aid, p);
+                    set_status(ui, is_naval ? "Regla de combate naval actualizada." : "Postura táctica actualizada.");
+                    return;
+                }
             }
         }
-        // Botones de órdenes
+        // Botones de órdenes específicos por dominio
         const int ox_b = kWinX + 544;
+        if (is_naval) {
+            if (hit(lx, ly, ox_b, kWinY + 162, 148, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartMove;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 162, 148, 26)) {
+                if (!has_ranged) {
+                    set_status(ui, "Esta flota no tiene Cruceros ni Acorazados para bombardear.");
+                    return;
+                }
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartAttack;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 194, 148, 26)) {
+                if (!sa->is_carrying_troops()) {
+                    set_status(ui, "No hay tropas embarcadas en esta flota.");
+                    return;
+                }
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartDisembark;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 194, 148, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartWaypoint;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 226, 148, 26)) {
+                if (sa->bombard_active) {
+                    ctx.mil->stop_bombardment(aid);
+                    set_status(ui, "Bombardeo naval detenido.");
+                } else {
+                    ctx.mil->clear_waypoints(aid);
+                    set_status(ui, "Escalas navales eliminadas.");
+                }
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 226, 148, 26)) {
+                ctx.mil->order_retreat(aid);
+                set_status(ui, "Flota en retirada a aguas seguras.");
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 258, 148, 26)) {
+                ctx.mil->cancel_all_orders(aid);
+                set_status(ui, "Órdenes navales detenidas.");
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 258, 148, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::CenterOnArmy;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 300, 148, 28)) {
+                ui.tab = ArmyUiTab::Split;
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 300, 148, 28)) {
+                ui.tab = ArmyUiTab::Merge;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 336, 304, 26)) {
+                if (sa->location_province < ctx.world->provinces.size()) {
+                    if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::OpenProvinceCity;
+                    if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                } else {
+                    set_status(ui, "La flota se encuentra en alta mar sin puerto.");
+                }
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 368, 148, 26)) {
+                const auto err = ctx.mil->set_move_delay(aid, 3600);
+                set_status(ui, err.is_ok() ? "Zarpe pospuesto +1 hora (Delay)." : "Traza un rumbo antes de aplicar Delay.");
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 368, 148, 26)) {
+                if (sa->bombard_active) {
+                    ctx.mil->stop_bombardment(aid);
+                    set_status(ui, "Bombardeo naval detenido.");
+                } else if (sa->delay_event_id != simulation::kInvalidEventId) {
+                    ctx.mil->set_move_delay(aid, 0);
+                    set_status(ui, "Delay anulado: zarpe inmediato.");
+                } else {
+                    const auto err = ctx.mil->set_move_delay(aid, 21600);
+                    set_status(ui, err.is_ok() ? "Zarpe pospuesto +6 horas (Delay)." : "Traza un rumbo antes de aplicar Delay.");
+                }
+                return;
+            }
+            return;
+        }
+
+        if (is_aircraft) {
+            if (hit(lx, ly, ox_b, kWinY + 162, 148, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartMove;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 162, 148, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartAirPatrol;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 194, 148, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartAttack;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 194, 148, 26)) {
+                if (!has_fighter) {
+                    set_status(ui, "Solo los Cazas pueden realizar misiones de intercepción.");
+                    return;
+                }
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartAirIntercept;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 226, 148, 26)) {
+                // Regreso inmediato a base aérea amiga (RTB)
+                std::uint16_t rtb_pid = world::kNoProvince;
+                if (sa->home_airbase_province < ctx.world->provinces.size() &&
+                    ctx.world->provinces[sa->home_airbase_province].nation_id == sa->owner_nation) {
+                    rtb_pid = sa->home_airbase_province;
+                } else {
+                    float best_d = 999999.0f;
+                    float ax = 0.0f, ay = 0.0f;
+                    const std::int64_t now = (ctx.sim != nullptr) ? ctx.sim->current_time() : 0;
+                    ctx.mil->army_world_position(*sa, now, ax, ay);
+                    for (const auto& pr : ctx.world->provinces) {
+                        if (pr.nation_id != sa->owner_nation) continue;
+                        const float d = std::hypot(pr.center_x - ax, pr.center_y - ay);
+                        if (d < best_d) {
+                            best_d = d;
+                            rtb_pid = pr.id;
+                        }
+                    }
+                }
+                ctx.mil->cancel_all_orders(aid);
+                if (rtb_pid < ctx.world->provinces.size() && rtb_pid != sa->location_province) {
+                    const auto err = ctx.mil->issue_move_order(aid, rtb_pid);
+                    set_status(ui, err.is_ok() ? "Escuadrón regresando a base (RTB)." : "No se pudo trazar regreso a base.");
+                } else {
+                    set_status(ui, "Escuadrón en tierra listo para reabastecerse.");
+                }
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 226, 148, 26)) {
+                ctx.mil->order_retreat(aid);
+                set_status(ui, "Retirada aérea ordenada.");
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 258, 148, 26)) {
+                ctx.mil->cancel_all_orders(aid);
+                set_status(ui, "Misión aérea cancelada.");
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 258, 148, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::CenterOnArmy;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 300, 148, 28)) {
+                ui.tab = ArmyUiTab::Split;
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 300, 148, 28)) {
+                ui.tab = ArmyUiTab::Merge;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 336, 304, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::OpenProvinceCity;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (sa->bombard_active && hit(lx, ly, ox_b, kWinY + 368, 304, 26)) {
+                ctx.mil->stop_bombardment(aid);
+                set_status(ui, "Bombardeo aéreo detenido.");
+                return;
+            }
+            return;
+        }
+
+        if (is_balloon) {
+            if (hit(lx, ly, ox_b, kWinY + 162, 148, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartMove;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 162, 148, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartAirPatrol;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 258, 148, 26)) {
+                ctx.mil->cancel_all_orders(aid);
+                set_status(ui, "Desplazamiento del globo detenido.");
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 258, 148, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::CenterOnArmy;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 300, 148, 28)) {
+                ui.tab = ArmyUiTab::Split;
+                return;
+            }
+            if (hit(lx, ly, ox_b + 156, kWinY + 300, 148, 28)) {
+                ui.tab = ArmyUiTab::Merge;
+                return;
+            }
+            if (hit(lx, ly, ox_b, kWinY + 336, 304, 26)) {
+                if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::OpenProvinceCity;
+                if (ctx.close_requested != nullptr) *ctx.close_requested = true;
+                return;
+            }
+            return;
+        }
+
+        // Tierra (Land)
         if (hit(lx, ly, ox_b, kWinY + 162, 148, 26)) {
             if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartMove;
             if (ctx.close_requested != nullptr) *ctx.close_requested = true;
             return;
         }
         if (hit(lx, ly, ox_b + 156, kWinY + 162, 148, 26)) {
+            if (!has_ranged) {
+                set_status(ui, "Este ejército no lleva Artillería ni Cañón ferroviario.");
+                return;
+            }
             if (ctx.action_out != nullptr) *ctx.action_out = ArmyUiAction::StartAttack;
             if (ctx.close_requested != nullptr) *ctx.close_requested = true;
             return;
@@ -419,19 +660,45 @@ void render_army_ui(
         return;
     }
 
+    const bool is_naval = (sa->domain == military::UnitDomain::Naval);
+    const bool is_air = (sa->domain == military::UnitDomain::Air);
+    const bool is_balloon = is_air && ctx.mil->is_observation_balloon_only(*sa);
+    const bool is_aircraft = is_air && !is_balloon;
+    const bool has_ranged = (ctx.mil->army_bombard_range_px(sa->id) > 1.0f);
+    bool has_fighter = false;
+    if (is_aircraft) {
+        for (const auto& ug : sa->units) {
+            if (ug.quantity > 0 && ug.type == military::UnitType::Fighter) {
+                has_fighter = true;
+                break;
+            }
+        }
+    }
+
     draw_flag_1908(renderer, wx + 10, wy + 8, 22, 14, sa->owner_nation);
-    char hdr[96];
-    std::snprintf(hdr, sizeof(hdr), "GESTOR DE REGIMIENTO: %s (#%u)", sa->name.c_str(), sa->id);
-    hud::draw_text(renderer, wx + 38, wy + 11, hdr, hud::kBrass, 560);
+    char hdr[112];
+    const char* dom_title = is_naval ? "FLOTA NAVAL"
+                          : is_balloon ? "GLOBO DE OBSERVACIÓN"
+                          : is_aircraft ? "ESCUADRÓN AÉREO"
+                          : "EJÉRCITO TERRESTRE";
+    const hud::Color dom_col = is_naval ? hud::kCyan
+                             : is_air ? hud::Color{118, 224, 192, 255}
+                             : hud::kBrass;
+    std::snprintf(hdr, sizeof(hdr), "%s: %s (#%u)", dom_title, sa->name.c_str(), sa->id);
+    hud::draw_text(renderer, wx + 38, wy + 11, hdr, dom_col, 560);
     hud::draw_button_box(renderer, ox + kCloseX, oy + kCloseY, 22, 18, "X", false,
                          hit(mouse_lx, mouse_ly, kCloseX, kCloseY, 22, 18), hud::kCream);
 
-    const char* tabs[3] = {"COMPOSICIÓN Y ÓRDENES", "DIVIDIR REGIMIENTO", "FUSIONAR UNIDADES"};
+    const char* tabs[3] = {
+        is_naval ? "FLOTA Y ÓRDENES" : is_air ? "ESCUADRÓN Y MISIONES" : "COMPOSICIÓN Y ÓRDENES",
+        is_naval ? "DIVIDIR FLOTA" : is_air ? "DIVIDIR ESCUADRÓN" : "DIVIDIR REGIMIENTO",
+        is_naval ? "FUSIONAR FLOTAS" : is_air ? "FUSIONAR ESCUADRONES" : "FUSIONAR UNIDADES"
+    };
     for (int i = 0; i < 3; ++i) {
         const bool act = (static_cast<int>(ui.tab) == i);
         hud::draw_button_box(renderer, wx + 12 + i * 164, wy + 34, 158, 22, tabs[i], act,
                              hit(mouse_lx, mouse_ly, kWinX + 12 + i * 164, kWinY + 34, 158, 22),
-                             act ? hud::kBrass : hud::kCream);
+                             act ? dom_col : hud::kCream);
     }
 
     const char* loc_n = (sa->location_province < ctx.world->provinces.size())
@@ -450,11 +717,35 @@ void render_army_ui(
         // Resumen y lista de tropas (izquierda)
         hud::draw_panel(renderer, wx + 14, wy + 66, 514, 376, false);
         char suml[160];
-        std::snprintf(suml, sizeof(suml),
-                      "Ubicación: %s | Moral: %d%% | Org: %d%% | Vel: %.1f px/h (~%d km/h)%s%s",
-                      loc_n, sa->morale, sa->organization, static_cast<double>(spd), spd_kmh,
-                      on_rail ? " [FERRO]" : "",
-                      sa->forced_march ? " [M.FORZ]" : "");
+        if (is_naval) {
+            const std::uint32_t wc = (sa->naval_node_id != military::kInvalidNavalNode &&
+                                      ctx.mil->naval_graph().node(sa->naval_node_id) != nullptr)
+                                         ? ctx.mil->naval_graph().node(sa->naval_node_id)->water_component
+                                         : 0U;
+            const std::int32_t cap_tot = sa->transport_capacity_total(ctx.mil->config());
+            const std::int32_t cap_used = sa->cargo_used(ctx.mil->config());
+            std::snprintf(suml, sizeof(suml),
+                          "Puerto/Mar: %s | Cuenca #%u | Carga: %d/%d | Vel: %.1f px/h (~%d km/h)",
+                          loc_n, static_cast<unsigned>(wc), cap_used, cap_tot,
+                          static_cast<double>(spd), spd_kmh);
+        } else if (is_balloon) {
+            std::snprintf(suml, sizeof(suml),
+                          "Posición: %s | Recon.: 300 km | Defensa AA: +40%% | Vel: ~%d km/h",
+                          loc_n, spd_kmh);
+        } else if (is_aircraft) {
+            const char* base_n = (sa->home_airbase_province < ctx.world->provinces.size())
+                                     ? ctx.world->provinces[sa->home_airbase_province].name.c_str()
+                                     : loc_n;
+            std::snprintf(suml, sizeof(suml),
+                          "Base: %s | Misión: %s | Combust.: %d%% | Vel: ~%d km/h",
+                          base_n, military::air_mission_es(sa->air_mission), sa->air_autonomy_pct, spd_kmh);
+        } else {
+            std::snprintf(suml, sizeof(suml),
+                          "Ubicación: %s | Moral: %d%% | Org: %d%% | Vel: %.1f px/h (~%d km/h)%s%s",
+                          loc_n, sa->morale, sa->organization, static_cast<double>(spd), spd_kmh,
+                          on_rail ? " [FERRO]" : "",
+                          sa->forced_march ? " [M.FORZ]" : "");
+        }
         hud::draw_text(renderer, wx + 24, wy + 76, suml, hud::kCream, 494);
         char stsl[160];
         if (sa->bombard_active) {
@@ -471,6 +762,19 @@ void render_army_ui(
                           static_cast<long long>(rem_b % 60),
                           sa->total_quantity(), sa->supply_pct,
                           atk_br.effective_attack, def_br.effective_defense);
+        } else if (is_aircraft) {
+            const float rng_px = ctx.mil->army_bombard_range_px(sa->id);
+            const int rng_km = static_cast<int>(std::lround(
+                static_cast<double>(rng_px) * static_cast<double>(ctx.mil->config().map_km_per_px)));
+            std::snprintf(stsl, sizeof(stsl),
+                          "Alc. op.: ~%d km | Radio patr.: %d px | Unid.: %d | Atq: %d | Def: %d",
+                          rng_km, sa->patrol_radius_px, sa->total_quantity(),
+                          atk_br.effective_attack, def_br.effective_defense);
+        } else if (is_balloon) {
+            std::snprintf(stsl, sizeof(stsl),
+                          "Spotter artillería amiga (+%d%%) | Embarcable | Def: %d | HP: %d",
+                          ctx.mil->config().balloon_spotter_bonus_pct,
+                          def_br.effective_defense, sa->total_hp());
         } else if (ctx.sim != nullptr && sa->delay_until_time > ctx.sim->current_time()) {
             char del_b[24], eta_b[24];
             format_eta_es(sa->delay_until_time - ctx.sim->current_time(), del_b, sizeof(del_b));
@@ -485,12 +789,20 @@ void render_army_ui(
                           military::operational_state_es(sa->state), eta_b,
                           sa->total_quantity(), sa->supply_pct,
                           atk_br.effective_attack, def_br.effective_defense);
+        } else if (has_ranged) {
+            const float rng_px = ctx.mil->army_bombard_range_px(sa->id);
+            const int rng_km = static_cast<int>(std::lround(
+                static_cast<double>(rng_px) * static_cast<double>(ctx.mil->config().map_km_per_px)));
+            std::snprintf(stsl, sizeof(stsl),
+                          "Estado: %s | Alc. fuego: ~%d km | Unid.: %d | Atq: %d | Def: %d",
+                          military::operational_state_es(sa->state), rng_km,
+                          sa->total_quantity(), atk_br.effective_attack, def_br.effective_defense);
         } else {
             std::snprintf(stsl, sizeof(stsl), "Estado: %s | Unidades: %d | Sum: %d%% | Atq: %d | Def: %d",
                           military::operational_state_es(sa->state), sa->total_quantity(),
                           sa->supply_pct, atk_br.effective_attack, def_br.effective_defense);
         }
-        hud::draw_text(renderer, wx + 24, wy + 92, stsl, sa->bombard_active ? hud::kWarn : hud::kCyan, 494);
+        hud::draw_text(renderer, wx + 24, wy + 92, stsl, sa->bombard_active ? hud::kWarn : dom_col, 494);
         if (ctx.tooltips != nullptr && hit(mouse_lx, mouse_ly, kWinX + 20, kWinY + 70, 502, 36)) {
             ctx.tooltips->set_hover(wx + 240, wy + 108, build_army_strength_card(ctx.tooltips->context(), sa->id));
         }
@@ -579,50 +891,147 @@ void render_army_ui(
             ry += 30;
         }
 
-        // Panel de órdenes (derecha)
+        // Panel de órdenes diferenciado por dominio (derecha)
         hud::draw_panel(renderer, wx + 536, wy + 66, 314, 376, false);
-        hud::draw_text(renderer, wx + 544, wy + 78, "POSTURA TÁCTICA:", hud::kBrass, 220);
-        const char* plbls[3] = {"PASIVA", "DEFENSIVA", "OFENSIVA"};
-        for (int pi = 0; pi < 3; ++pi) {
-            const bool act = (static_cast<int>(sa->posture) == pi);
-            hud::draw_button_box(renderer, wx + 544 + pi * 102, wy + 120, 96, 24, plbls[pi],
-                                 act, false, act ? hud::kBrass : hud::kCream);
-        }
-        hud::draw_text(renderer, wx + 544, wy + 100, military::combat_posture_es(sa->posture), hud::kCyan, 220);
-        hud::draw_text(renderer, wx + 544, wy + 149, "ÓRDENES DE CAMPAÑA:", hud::kBrass, 240);
-
         const int ox_b = wx + 544;
-        hud::draw_button_box(renderer, ox_b, wy + 162, 148, 26, "MOVER EN MAPA", false, false, hud::kCream);
-        hud::draw_button_box(renderer, ox_b + 156, wy + 162, 148, 26, "ATAQUE DIST.", false, false, hud::kWarn);
-        hud::draw_button_box(renderer, ox_b, wy + 194, 148, 26, "MOVER + ATACAR", sa->attack_move, false, hud::kCream);
-        hud::draw_button_box(renderer, ox_b + 156, wy + 194, 148, 26,
-                             sa->forced_march ? "M. FORZ.: ON" : "M. FORZ.: OFF",
-                             sa->forced_march, false, sa->forced_march ? hud::kWarn : hud::kCream);
-        hud::draw_button_box(renderer, ox_b, wy + 226, 148, 26,
-                             sa->garrison_mode ? "GUARNICIÓN: ON" : "GUARNICIÓN: OFF",
-                             sa->garrison_mode, false, hud::kCyan);
-        hud::draw_button_box(renderer, ox_b + 156, wy + 226, 148, 26, "RETIRADA", false, false, hud::kWarn);
-        hud::draw_button_box(renderer, ox_b, wy + 258, 148, 26, "DETENER TODO", false, false, hud::kBad);
-        hud::draw_button_box(renderer, ox_b + 156, wy + 258, 148, 26, "CENTRAR CÁMARA", false, false, hud::kBrass);
-
-        hud::draw_button_box(renderer, ox_b, wy + 300, 148, 28, "DIVIDIR...", false, false, hud::kGood);
-        hud::draw_button_box(renderer, ox_b + 156, wy + 300, 148, 28, "FUSIONAR...", false, false, hud::kCyan);
-        hud::draw_button_box(renderer, ox_b, wy + 336, 304, 26, "IR A PROVINCIA ACTUAL", false, false, hud::kCream);
         const bool has_delay = (sa->delay_event_id != simulation::kInvalidEventId);
-        hud::draw_button_box(renderer, ox_b, wy + 368, 148, 26, "+1H DELAY", has_delay, false, hud::kBrass);
-        if (sa->bombard_active) {
-            hud::draw_button_box(renderer, ox_b + 156, wy + 368, 148, 26, "DETENER BOMB.", true, false, hud::kWarn);
-        } else if (has_delay) {
-            hud::draw_button_box(renderer, ox_b + 156, wy + 368, 148, 26, "SALIR AHORA", false, false, hud::kGood);
+
+        if (is_naval) {
+            hud::draw_text(renderer, wx + 544, wy + 78, "REGLA DE COMBATE NAVAL:", hud::kCyan, 240);
+            const char* plbls[3] = {"PASIVA", "DEFENSIVA", "OFENSIVA"};
+            for (int pi = 0; pi < 3; ++pi) {
+                const bool act = (static_cast<int>(sa->posture) == pi);
+                hud::draw_button_box(renderer, wx + 544 + pi * 102, wy + 120, 96, 24, plbls[pi],
+                                     act, false, act ? hud::kCyan : hud::kCream);
+            }
+            hud::draw_text(renderer, wx + 544, wy + 100, military::combat_posture_es(sa->posture), hud::kCream, 220);
+            hud::draw_text(renderer, wx + 544, wy + 149, "ÓRDENES DE FLOTA:", hud::kCyan, 240);
+            hud::draw_button_box(renderer, ox_b, wy + 162, 148, 26, "ZARPAR / MOVER", false, false, hud::kCyan);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 162, 148, 26,
+                                 has_ranged ? "BOMBARDEO COSTA" : "SIN CAÑONES",
+                                 false, false, has_ranged ? hud::kWarn : hud::kMuted);
+            hud::draw_button_box(renderer, ox_b, wy + 194, 148, 26,
+                                 sa->is_carrying_troops() ? "DESEMBARCAR..." : "SIN CARGA",
+                                 sa->is_carrying_troops(), false,
+                                 sa->is_carrying_troops() ? hud::kGood : hud::kMuted);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 194, 148, 26, "RUTA / ESCALA", false, false, hud::kCyan);
+            hud::draw_button_box(renderer, ox_b, wy + 226, 148, 26,
+                                 sa->bombard_active ? "DETENER BOMB." : "LIMP. ESCALAS",
+                                 sa->bombard_active, false, hud::kCream);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 226, 148, 26, "RETIRADA NAVAL", false, false, hud::kWarn);
+            hud::draw_button_box(renderer, ox_b, wy + 258, 148, 26, "DETENER FLOTA", false, false, hud::kBad);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 258, 148, 26, "CENTRAR CÁMARA", false, false, hud::kBrass);
+            hud::draw_button_box(renderer, ox_b, wy + 300, 148, 28, "DIVIDIR FLOTA...", false, false, hud::kGood);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 300, 148, 28, "FUSIONAR FLOTAS...", false, false, hud::kCyan);
+            hud::draw_button_box(renderer, ox_b, wy + 336, 304, 26,
+                                 sa->location_province < ctx.world->provinces.size()
+                                     ? "IR A PUERTO ACTUAL" : "EN ALTA MAR (SIN PUERTO)",
+                                 false, false, sa->location_province < ctx.world->provinces.size() ? hud::kCream : hud::kMuted);
+            hud::draw_button_box(renderer, ox_b, wy + 368, 148, 26, "+1H DELAY", has_delay, false, hud::kBrass);
+            if (sa->bombard_active) {
+                hud::draw_button_box(renderer, ox_b + 156, wy + 368, 148, 26, "DETENER BOMB.", true, false, hud::kWarn);
+            } else if (has_delay) {
+                hud::draw_button_box(renderer, ox_b + 156, wy + 368, 148, 26, "ZARPAR AHORA", false, false, hud::kGood);
+            } else {
+                hud::draw_button_box(renderer, ox_b + 156, wy + 368, 148, 26, "+6H DELAY", false, false, hud::kBrass);
+            }
+        } else if (is_aircraft) {
+            hud::draw_text(renderer, wx + 544, wy + 78, "AUTONOMÍA / COMBUSTIBLE:", dom_col, 260);
+            hud::fill_rc(renderer, ox_b, wy + 98, 304, 14, hud::kBgDeep);
+            const int fill_w = std::clamp((sa->air_autonomy_pct * 300) / 100, 0, 300);
+            const hud::Color fuel_c = (sa->air_autonomy_pct <= 25) ? hud::kBad
+                                    : (sa->air_autonomy_pct <= 55) ? hud::kWarn : hud::kGood;
+            hud::fill_rc(renderer, ox_b + 2, wy + 100, fill_w, 10, fuel_c);
+            hud::draw_rc(renderer, ox_b, wy + 98, 304, 14, hud::kBorder);
+            char fb[48];
+            std::snprintf(fb, sizeof(fb), "MISIÓN: %s | FUEL %d%%",
+                          military::air_mission_es(sa->air_mission), sa->air_autonomy_pct);
+            hud::draw_text(renderer, ox_b, wy + 118, fb, fuel_c, 300);
+
+            hud::draw_text(renderer, wx + 544, wy + 149, "ÓRDENES DE ESCUADRÓN:", dom_col, 260);
+            hud::draw_button_box(renderer, ox_b, wy + 162, 148, 26, "REUBICAR BASE", false, false, hud::kCream);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 162, 148, 26, "PATRULLA ARMADA",
+                                 sa->air_mission == military::AirMission::Patrol, false, dom_col);
+            hud::draw_button_box(renderer, ox_b, wy + 194, 148, 26, "ATAQUE DIRECTO", false, false, hud::kWarn);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 194, 148, 26,
+                                 has_fighter ? "INTERCEPTAR" : "SOLO CAZAS",
+                                 sa->air_mission == military::AirMission::Intercept, false,
+                                 has_fighter ? hud::kBrass : hud::kMuted);
+            hud::draw_button_box(renderer, ox_b, wy + 226, 148, 26, "REGRESAR (RTB)", false, false, hud::kCyan);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 226, 148, 26, "RETIRADA AÉREA", false, false, hud::kWarn);
+            hud::draw_button_box(renderer, ox_b, wy + 258, 148, 26, "DETENER MISIÓN", false, false, hud::kBad);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 258, 148, 26, "CENTRAR CÁMARA", false, false, hud::kBrass);
+            hud::draw_button_box(renderer, ox_b, wy + 300, 148, 28, "DIVIDIR ESC...", false, false, hud::kGood);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 300, 148, 28, "FUSIONAR ESC...", false, false, hud::kCyan);
+            hud::draw_button_box(renderer, ox_b, wy + 336, 304, 26, "IR A BASE ACTUAL", false, false, hud::kCream);
+            if (sa->bombard_active) {
+                hud::draw_button_box(renderer, ox_b, wy + 368, 304, 26, "DETENER BOMBARDEO AÉREO", true, false, hud::kWarn);
+            } else {
+                hud::draw_text(renderer, ox_b, wy + 374,
+                               "Patrulla ataca enemigos en su radio y RTB si <=20% fuel.", hud::kMuted, 300);
+            }
+        } else if (is_balloon) {
+            hud::draw_text(renderer, wx + 544, wy + 78, "ROL DE GLOBO CAUTIVO:", dom_col, 260);
+            hud::fill_rc(renderer, ox_b, wy + 98, 304, 44, hud::kBgDeep);
+            hud::draw_rc(renderer, ox_b, wy + 98, 304, 44, hud::kBorder);
+            hud::draw_text(renderer, ox_b + 8, wy + 105, "Reconocimiento activo: radio 300 km", dom_col, 288);
+            hud::draw_text(renderer, ox_b + 8, wy + 121, "Defensa AA +40% | Embarcable por mar", hud::kGood, 288);
+
+            hud::draw_text(renderer, wx + 544, wy + 149, "ÓRDENES DE OBSERVACIÓN:", dom_col, 260);
+            hud::draw_button_box(renderer, ox_b, wy + 162, 148, 26, "MOVER / EMBARCAR", false, false, hud::kCream);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 162, 148, 26, "PATRULLA RECON.",
+                                 sa->air_mission == military::AirMission::Patrol, false, dom_col);
+            hud::draw_button_box(renderer, ox_b, wy + 258, 148, 26, "DETENER", false, false, hud::kBad);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 258, 148, 26, "CENTRAR CÁMARA", false, false, hud::kBrass);
+            hud::draw_button_box(renderer, ox_b, wy + 300, 148, 28, "DIVIDIR...", false, false, hud::kGood);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 300, 148, 28, "FUSIONAR...", false, false, hud::kCyan);
+            hud::draw_button_box(renderer, ox_b, wy + 336, 304, 26, "IR A PROVINCIA ACTUAL", false, false, hud::kCream);
+            hud::draw_text(renderer, ox_b, wy + 374,
+                           "Sin ataque ofensivo. Acompaña y protege tu artillería.", hud::kMuted, 300);
         } else {
-            hud::draw_button_box(renderer, ox_b + 156, wy + 368, 148, 26, "+6H DELAY", false, false, hud::kBrass);
+            hud::draw_text(renderer, wx + 544, wy + 78, "POSTURA TÁCTICA:", hud::kBrass, 220);
+            const char* plbls[3] = {"PASIVA", "DEFENSIVA", "OFENSIVA"};
+            for (int pi = 0; pi < 3; ++pi) {
+                const bool act = (static_cast<int>(sa->posture) == pi);
+                hud::draw_button_box(renderer, wx + 544 + pi * 102, wy + 120, 96, 24, plbls[pi],
+                                     act, false, act ? hud::kBrass : hud::kCream);
+            }
+            hud::draw_text(renderer, wx + 544, wy + 100, military::combat_posture_es(sa->posture), hud::kCyan, 220);
+            hud::draw_text(renderer, wx + 544, wy + 149, "ÓRDENES DE CAMPAÑA:", hud::kBrass, 240);
+
+            hud::draw_button_box(renderer, ox_b, wy + 162, 148, 26, "MOVER EN MAPA", false, false, hud::kCream);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 162, 148, 26,
+                                 has_ranged ? "ATAQUE DIST." : "SIN ARTILL.",
+                                 false, false, has_ranged ? hud::kWarn : hud::kMuted);
+            hud::draw_button_box(renderer, ox_b, wy + 194, 148, 26, "MOVER + ATACAR", sa->attack_move, false, hud::kCream);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 194, 148, 26,
+                                 sa->forced_march ? "M. FORZ.: ON" : "M. FORZ.: OFF",
+                                 sa->forced_march, false, sa->forced_march ? hud::kWarn : hud::kCream);
+            hud::draw_button_box(renderer, ox_b, wy + 226, 148, 26,
+                                 sa->garrison_mode ? "GUARNICIÓN: ON" : "GUARNICIÓN: OFF",
+                                 sa->garrison_mode, false, hud::kCyan);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 226, 148, 26, "RETIRADA", false, false, hud::kWarn);
+            hud::draw_button_box(renderer, ox_b, wy + 258, 148, 26, "DETENER TODO", false, false, hud::kBad);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 258, 148, 26, "CENTRAR CÁMARA", false, false, hud::kBrass);
+
+            hud::draw_button_box(renderer, ox_b, wy + 300, 148, 28, "DIVIDIR...", false, false, hud::kGood);
+            hud::draw_button_box(renderer, ox_b + 156, wy + 300, 148, 28, "FUSIONAR...", false, false, hud::kCyan);
+            hud::draw_button_box(renderer, ox_b, wy + 336, 304, 26, "IR A PROVINCIA ACTUAL", false, false, hud::kCream);
+            hud::draw_button_box(renderer, ox_b, wy + 368, 148, 26, "+1H DELAY", has_delay, false, hud::kBrass);
+            if (sa->bombard_active) {
+                hud::draw_button_box(renderer, ox_b + 156, wy + 368, 148, 26, "DETENER BOMB.", true, false, hud::kWarn);
+            } else if (has_delay) {
+                hud::draw_button_box(renderer, ox_b + 156, wy + 368, 148, 26, "SALIR AHORA", false, false, hud::kGood);
+            } else {
+                hud::draw_button_box(renderer, ox_b + 156, wy + 368, 148, 26, "+6H DELAY", false, false, hud::kBrass);
+            }
         }
 
-        if (ctx.tooltips != nullptr) {
+        if (ctx.tooltips != nullptr && !is_air) {
             const bool is_moving = (sa->state == military::OperationalState::InTransit || eta_sec > 0 || has_delay);
             if (hit(mouse_lx, mouse_ly, kWinX + 544, kWinY + 120, 300, 24)) {
                 ctx.tooltips->set_hover_concept(ox + mouse_lx, wy + 146, ConceptId::CombatPosture);
-            } else if (hit(mouse_lx, mouse_ly, kWinX + 544 + 156, kWinY + 194, 148, 26)) {
+            } else if (!is_naval && hit(mouse_lx, mouse_ly, kWinX + 544 + 156, kWinY + 194, 148, 26)) {
                 ctx.tooltips->set_hover_concept(ox + mouse_lx, wy + 222, ConceptId::ForcedMarch);
             } else if (hit(mouse_lx, mouse_ly, kWinX + 544, kWinY + 368, 148, 26) ||
                        hit(mouse_lx, mouse_ly, kWinX + 544 + 156, kWinY + 368, 148, 26)) {
@@ -633,7 +1042,7 @@ void render_army_ui(
                 } else {
                     ctx.tooltips->set_hover_concept(ox + mouse_lx, wy + 360, ConceptId::MoveDelay);
                 }
-            } else if (hit(mouse_lx, mouse_ly, kWinX + 544, kWinY + 226, 148, 26)) {
+            } else if (!is_naval && hit(mouse_lx, mouse_ly, kWinX + 544, kWinY + 226, 148, 26)) {
                 ctx.tooltips->set_hover_simple(ox + mouse_lx, wy + 254, "Modo guarnición",
                     "Atrinchera la unidad en la provincia actual.",
                     "Aumenta defensa y estabiliza moral provincial baja.", nullptr, nullptr, TooltipCardKind::Action);

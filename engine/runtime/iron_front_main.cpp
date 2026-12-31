@@ -6082,6 +6082,18 @@ void poll_events(IronFrontApp& app) noexcept {
                         app.prov_ui.screen = engine::runtime::ScreenMode::StrategicMap;
                         app.ctx_focus_army = true;
                         app.mil_target_mode = MilTargetMode::AddWaypoint;
+                    } else if (act == engine::runtime::ArmyUiAction::StartAirPatrol) {
+                        app.prov_ui.screen = engine::runtime::ScreenMode::StrategicMap;
+                        app.ctx_focus_army = true;
+                        app.mil_target_mode = MilTargetMode::AirPatrol;
+                    } else if (act == engine::runtime::ArmyUiAction::StartAirIntercept) {
+                        app.prov_ui.screen = engine::runtime::ScreenMode::StrategicMap;
+                        app.ctx_focus_army = true;
+                        app.mil_target_mode = MilTargetMode::AirIntercept;
+                    } else if (act == engine::runtime::ArmyUiAction::StartDisembark) {
+                        app.prov_ui.screen = engine::runtime::ScreenMode::StrategicMap;
+                        app.ctx_focus_army = true;
+                        app.mil_target_mode = MilTargetMode::Disembark;
                     } else if (act == engine::runtime::ArmyUiAction::OpenProvinceCity) {
                         bool opened_city = false;
                         if (const auto* sa = app.mil.find_army(app.selected_army_id)) {
@@ -6328,6 +6340,24 @@ void poll_events(IronFrontApp& app) noexcept {
                     } else if (point_in_button(lx, ly, kMilBtnStep5D)) {
                         app.sim.advance_by_seconds(engine::simulation::kSecondsPerDay * 5);
                     } else if (app.mil_tab == MilTab::Armies) {
+                        const auto* sa_btn = app.mil.find_army(app.selected_army_id);
+                        const bool btn_alive = (sa_btn != nullptr && sa_btn->is_alive());
+                        const bool btn_land = btn_alive && (sa_btn->domain == engine::military::UnitDomain::Land);
+                        const bool btn_naval = btn_alive && (sa_btn->domain == engine::military::UnitDomain::Naval);
+                        const bool btn_air = btn_alive && (sa_btn->domain == engine::military::UnitDomain::Air);
+                        const bool btn_balloon = btn_air && app.mil.is_observation_balloon_only(*sa_btn);
+                        const bool btn_carrying = btn_naval && sa_btn->is_carrying_troops();
+                        const bool btn_has_ranged = btn_alive && !btn_balloon && (app.mil.army_bombard_range_px(sa_btn->id) > 1.0f);
+                        bool btn_has_fighter = false;
+                        if (btn_air && !btn_balloon) {
+                            for (const auto& ug : sa_btn->units) {
+                                if (ug.quantity > 0 && ug.type == engine::military::UnitType::Fighter) {
+                                    btn_has_fighter = true;
+                                    break;
+                                }
+                            }
+                        }
+
                         if (point_in_button(lx, ly, kMilBtnPrevArmy)) {
                             cycle_alive_army(-1);
                         } else if (point_in_button(lx, ly, kMilBtnNextArmy)) {
@@ -6337,32 +6367,34 @@ void poll_events(IronFrontApp& app) noexcept {
                                                       ? MilTargetMode::None
                                                       : MilTargetMode::Move;
                         } else if (point_in_button(lx, ly, kMilBtnAtkMode)) {
-                            app.mil_target_mode = (app.mil_target_mode == MilTargetMode::RangedAttack)
-                                                      ? MilTargetMode::None
-                                                      : MilTargetMode::RangedAttack;
+                            if (btn_has_ranged || (btn_air && !btn_balloon)) {
+                                app.mil_target_mode = (app.mil_target_mode == MilTargetMode::RangedAttack)
+                                                          ? MilTargetMode::None
+                                                          : MilTargetMode::RangedAttack;
+                            }
                         } else if (point_in_button(lx, ly, kMilBtnCancel)) {
                             app.mil.cancel_move_order(app.selected_army_id);
                             app.mil_target_mode = MilTargetMode::None;
                         } else if (point_in_button(lx, ly, kMilBtnRetreat)) {
-                            app.mil.order_retreat(app.selected_army_id);
-                            app.mil_target_mode = MilTargetMode::None;
+                            if (!btn_balloon) {
+                                app.mil.order_retreat(app.selected_army_id);
+                                app.mil_target_mode = MilTargetMode::None;
+                            }
                         } else if (point_in_button(lx, ly, kMilBtnSplit)) {
-                            if (const auto* sa = app.mil.find_army(app.selected_army_id)) {
-                                if (!sa->units.empty()) {
-                                    std::uint32_t new_id = engine::military::kInvalidMilitaryId;
-                                    if (app.mil.split_army(sa->id, sa->units[0].type, 1, new_id).is_ok()) {
-                                        app.selected_army_id = new_id;
-                                    }
+                            if (btn_alive && !sa_btn->units.empty()) {
+                                std::uint32_t new_id = engine::military::kInvalidMilitaryId;
+                                if (app.mil.split_army(sa_btn->id, sa_btn->units[0].type, 1, new_id).is_ok()) {
+                                    app.selected_army_id = new_id;
                                 }
                             }
                         } else if (point_in_button(lx, ly, kMilBtnMerge)) {
-                            if (const auto* sa = app.mil.find_army(app.selected_army_id)) {
-                                const auto same = app.mil.armies_in_province(sa->location_province);
+                            if (btn_alive) {
+                                const auto same = app.mil.armies_in_province(sa_btn->location_province);
                                 bool merged_any = false;
                                 const char* reject_msg = nullptr;
                                 for (std::uint32_t oid : same) {
-                                    if (oid == sa->id) continue;
-                                    const auto merr = app.mil.merge_armies(sa->id, oid);
+                                    if (oid == sa_btn->id) continue;
+                                    const auto merr = app.mil.merge_armies(sa_btn->id, oid);
                                     if (merr.is_ok()) {
                                         merged_any = true;
                                         break;
@@ -6377,47 +6409,61 @@ void poll_events(IronFrontApp& app) noexcept {
                                         "Fusión rechazada",
                                         reject_msg,
                                         "Acerca ambas fuerzas al mismo punto en el mapa antes de fusionar.",
-                                        true, sa->location_province);
+                                        true, sa_btn->location_province);
                                 }
                             }
                         } else if (point_in_button(lx, ly, kMilBtnForceMarch)) {
-                            if (const auto* sa = app.mil.find_army(app.selected_army_id)) {
-                                app.mil.set_forced_march(sa->id, !sa->forced_march);
+                            if (btn_land) {
+                                app.mil.set_forced_march(sa_btn->id, !sa_btn->forced_march);
                             }
                         } else if (point_in_button(lx, ly, kMilBtnDestroy)) {
                             app.mil.destroy_army(app.selected_army_id);
                             cycle_alive_army(1);
                         } else if (point_in_button(lx, ly, kMilBtnPosture)) {
-                            if (const auto* sa = app.mil.find_army(app.selected_army_id)) {
+                            if (btn_land || btn_naval) {
                                 const auto next_p = static_cast<engine::military::CombatPosture>(
-                                    (static_cast<int>(sa->posture) + 1) % 3);
-                                app.mil.set_combat_posture(sa->id, next_p);
+                                    (static_cast<int>(sa_btn->posture) + 1) % 3);
+                                app.mil.set_combat_posture(sa_btn->id, next_p);
                             }
                         } else if (point_in_button(lx, ly, kMilBtnGarrison)) {
-                            if (const auto* sa = app.mil.find_army(app.selected_army_id)) {
-                                app.mil.set_garrison_mode(sa->id, !sa->garrison_mode, sa->location_province);
+                            if (btn_carrying) {
+                                app.mil_target_mode = (app.mil_target_mode == MilTargetMode::Disembark)
+                                                          ? MilTargetMode::None
+                                                          : MilTargetMode::Disembark;
+                            } else if (btn_land) {
+                                app.mil.set_garrison_mode(sa_btn->id, !sa_btn->garrison_mode, sa_btn->location_province);
                             }
                         } else if (point_in_button(lx, ly, kMilBtnAtkMove)) {
-                            app.mil_target_mode = (app.mil_target_mode == MilTargetMode::AttackMove)
-                                                      ? MilTargetMode::None
-                                                      : MilTargetMode::AttackMove;
+                            if (btn_land) {
+                                app.mil_target_mode = (app.mil_target_mode == MilTargetMode::AttackMove)
+                                                          ? MilTargetMode::None
+                                                          : MilTargetMode::AttackMove;
+                            }
                         } else if (point_in_button(lx, ly, kMilBtnWaypoint)) {
-                            app.mil_target_mode = (app.mil_target_mode == MilTargetMode::AddWaypoint)
-                                                      ? MilTargetMode::None
-                                                      : MilTargetMode::AddWaypoint;
+                            if (btn_land || btn_naval) {
+                                app.mil_target_mode = (app.mil_target_mode == MilTargetMode::AddWaypoint)
+                                                          ? MilTargetMode::None
+                                                          : MilTargetMode::AddWaypoint;
+                            }
                         } else if (point_in_button(lx, ly, kMilBtnAirPatrol)) {
-                            app.mil_target_mode = (app.mil_target_mode == MilTargetMode::AirPatrol)
-                                                      ? MilTargetMode::None
-                                                      : MilTargetMode::AirPatrol;
+                            if (btn_air) {
+                                app.mil_target_mode = (app.mil_target_mode == MilTargetMode::AirPatrol)
+                                                          ? MilTargetMode::None
+                                                          : MilTargetMode::AirPatrol;
+                            }
                         } else if (point_in_button(lx, ly, kMilBtnAirInterc)) {
-                            app.mil_target_mode = (app.mil_target_mode == MilTargetMode::AirIntercept)
-                                                      ? MilTargetMode::None
-                                                      : MilTargetMode::AirIntercept;
+                            if (btn_has_fighter) {
+                                app.mil_target_mode = (app.mil_target_mode == MilTargetMode::AirIntercept)
+                                                          ? MilTargetMode::None
+                                                          : MilTargetMode::AirIntercept;
+                            }
                         } else if (point_in_button(lx, ly, kMilBtnCancelAll)) {
                             app.mil.cancel_all_orders(app.selected_army_id);
                             app.mil_target_mode = MilTargetMode::None;
                         } else if (point_in_button(lx, ly, kMilBtnClrWp)) {
-                            app.mil.clear_waypoints(app.selected_army_id);
+                            if (btn_land || btn_naval) {
+                                app.mil.clear_waypoints(app.selected_army_id);
+                            }
                         }
                     } else if (app.mil_tab == MilTab::Recruit) {
                         if (point_in_button(lx, ly, kMilBtnUnitPrev)) {
@@ -9547,6 +9593,105 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
             if (sa != nullptr && sa->is_alive()) {
                 float sx0_w = 0.0f, sy0_w = 0.0f;
                 app->mil.army_world_position(*sa, sim_now, sx0_w, sy0_w);
+                const float km_per_px = std::max(0.01f, app->mil.config().map_km_per_px);
+                const bool sa_is_balloon =
+                    (sa->domain == engine::military::UnitDomain::Air && app->mil.is_observation_balloon_only(*sa));
+
+                auto draw_cursor_range_preview = [&](float wx, float wy, float range_px, int style_mode,
+                                                     int& out_r_km, bool& out_enemy_in_range) {
+                    out_r_km = 0;
+                    out_enemy_in_range = false;
+                    if (range_px <= 1.0f) return;
+
+                    if (style_mode == 0 || style_mode == 2) {
+                        const float lim_sq = (range_px + 0.5f) * (range_px + 0.5f);
+                        for (const auto& ea : app->mil.armies()) {
+                            if (!ea.is_alive()) continue;
+                            if (!app->mil.are_nations_hostile(sa->owner_nation, ea.owner_nation)) continue;
+                            float ex_w = 0.0f, ey_w = 0.0f;
+                            app->mil.army_world_position(ea, sim_now, ex_w, ey_w);
+                            const float edx = ex_w - wx;
+                            const float edy = ey_w - wy;
+                            if (edx * edx + edy * edy <= lim_sq) {
+                                out_enemy_in_range = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    int center_px = 0, center_py = 0;
+                    app->camera.world_to_screen(wx, wy, center_px, center_py);
+                    int edge_px_test = 0, edge_py_test = 0;
+                    app->camera.world_to_screen(wx + range_px, wy, edge_px_test, edge_py_test);
+                    const int screen_rad_px = std::abs(edge_px_test - center_px);
+
+                    Color fill_c{246, 186, 86, 16};
+                    Color ring_c{246, 186, 86, 195};
+                    if (style_mode == 1) {
+                        fill_c = Color{96, 212, 236, 15};
+                        ring_c = Color{96, 212, 236, 195};
+                    } else if (style_mode == 2) {
+                        fill_c = out_enemy_in_range ? Color{246, 118, 62, 20} : Color{118, 224, 192, 16};
+                        ring_c = out_enemy_in_range ? Color{246, 118, 62, 215} : Color{118, 224, 192, 205};
+                    } else if (out_enemy_in_range) {
+                        fill_c = Color{246, 118, 62, 22};
+                        ring_c = Color{246, 118, 62, 225};
+                    }
+
+                    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
+                    if (screen_rad_px > 1) {
+                        const int min_y = oy + kTopBarHeight;
+                        const int max_y = oy + kTopBarHeight + kMapViewHeight - 1;
+                        const int dy_min = std::max(-screen_rad_px, min_y - (oy + kTopBarHeight + center_py));
+                        const int dy_max = std::min(screen_rad_px, max_y - (oy + kTopBarHeight + center_py));
+                        const double rad_sq = static_cast<double>(screen_rad_px) * static_cast<double>(screen_rad_px);
+                        set_color(app->renderer, fill_c);
+                        for (int dy = dy_min; dy <= dy_max; dy += 2) {
+                            const double d_sq = rad_sq - static_cast<double>(dy) * static_cast<double>(dy);
+                            if (d_sq < 0.0) continue;
+                            const int dx = static_cast<int>(std::sqrt(d_sq));
+                            const int y_pos = oy + kTopBarHeight + center_py + dy;
+                            const int x_left = std::max(ox, ox + center_px - dx);
+                            const int x_right = std::min(ox + kLogicalWidth - 1, ox + center_px + dx);
+                            if (x_left <= x_right) {
+                                SDL_RenderDrawLine(app->renderer, x_left, y_pos, x_right, y_pos);
+                            }
+                        }
+                    }
+
+                    set_color(app->renderer, ring_c);
+                    constexpr int kSegs = 48;
+                    constexpr float kTwoPi = 6.28318530718f;
+                    for (int si = 0; si < kSegs; si += 2) {
+                        const float a0 = (static_cast<float>(si) / static_cast<float>(kSegs)) * kTwoPi;
+                        const float a1 = (static_cast<float>(si + 1) / static_cast<float>(kSegs)) * kTwoPi;
+                        int px0 = 0, py0 = 0, px1 = 0, py1 = 0;
+                        app->camera.world_to_screen(wx + std::cos(a0) * range_px,
+                                                    wy + std::sin(a0) * range_px, px0, py0);
+                        app->camera.world_to_screen(wx + std::cos(a1) * range_px,
+                                                    wy + std::sin(a1) * range_px, px1, py1);
+                        SDL_RenderDrawLine(app->renderer, ox + px0, oy + kTopBarHeight + py0,
+                                           ox + px1, oy + kTopBarHeight + py1);
+                    }
+                    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
+
+                    out_r_km = static_cast<int>(std::lround(
+                        static_cast<double>(range_px) * static_cast<double>(app->mil.config().map_km_per_px)));
+                };
+
+                auto append_tip_range = [&](char* buf, std::size_t cap, int r_km, bool is_recon, bool enemy_in_range) {
+                    if (r_km <= 0 || cap == 0U) return;
+                    const std::size_t len = std::strlen(buf);
+                    if (len + 20U < cap) {
+                        if (is_recon) {
+                            std::snprintf(buf + len, cap - len, " | Recon.: ~%d km", r_km);
+                        } else if (enemy_in_range) {
+                            std::snprintf(buf + len, cap - len, " | Alc.: ~%d km (!)", r_km);
+                        } else {
+                            std::snprintf(buf + len, cap - len, " | Alc.: ~%d km", r_km);
+                        }
+                    }
+                };
 
                 if ((app->mil_target_mode == MilTargetMode::Move ||
                      app->mil_target_mode == MilTargetMode::Disembark) &&
@@ -9650,6 +9795,32 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                         engine::military::draw_dashed_line(app->renderer, ox + x0, oy + kTopBarHeight + y0,
                                                            ox + x1, oy + kTopBarHeight + y1, pc, 2, 3);
                     }
+                    int naval_rng_km = 0;
+                    bool naval_enemy_in_rng = false;
+                    const float naval_rng_px = app->mil.army_bombard_range_px(sa->id);
+                    if (naval_rng_px > 1.0f && app->mil_target_mode == MilTargetMode::Move) {
+                        float rx_w = static_cast<float>(hmx);
+                        float ry_w = static_cast<float>(hmy);
+                        bool has_rx = false;
+                        if (is_water_point_preview && naval_pick.valid) {
+                            rx_w = naval_pick.world_x;
+                            ry_w = naval_pick.world_y;
+                            has_rx = true;
+                        } else if (!npreview.empty()) {
+                            if (const auto* ln = ngraph.node(npreview.back())) {
+                                rx_w = ln->x;
+                                ry_w = ln->y;
+                                has_rx = true;
+                            }
+                        } else if (dst_pid < app->world.provinces.size()) {
+                            rx_w = app->world.provinces[dst_pid].center_x;
+                            ry_w = app->world.provinces[dst_pid].center_y;
+                            has_rx = true;
+                        }
+                        if (has_rx) {
+                            draw_cursor_range_preview(rx_w, ry_w, naval_rng_px, 0, naval_rng_km, naval_enemy_in_rng);
+                        }
+                    }
                     if (is_water_point_preview && naval_pick.valid) {
                         int tx_s = 0, ty_s = 0;
                         app->camera.world_to_screen(naval_pick.world_x, naval_pick.world_y, tx_s, ty_s);
@@ -9711,16 +9882,24 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                                 std::snprintf(route_tip_l2, sizeof(route_tip_l2), "%s",
                                               port_ok ? "Puerto operativo en destino (+20% / -50% anfibio)"
                                                       : "Costa sin puerto (desembarco lento en playa)");
-                                std::snprintf(route_tip_l3, sizeof(route_tip_l3), "Clic izq. para zarpar");
+                                std::snprintf(route_tip_l3, sizeof(route_tip_l3),
+                                              naval_enemy_in_rng ? "ENEMIGO EN ALCANCE desde destino | Clic izq."
+                                                                 : "Clic izq. para zarpar");
                             } else if (is_water_point_preview && naval_pick.valid) {
                                 std::snprintf(route_tip_l2, sizeof(route_tip_l2),
                                               "Rumbo directo por aguas abiertas");
                                 std::snprintf(route_tip_l3, sizeof(route_tip_l3),
-                                              "Clic izq. para navegar hasta este punto");
+                                              naval_enemy_in_rng ? "ENEMIGO EN ALCANCE desde punto | Clic izq."
+                                                                 : "Clic izq. para navegar hasta este punto");
                             } else {
                                 std::snprintf(route_tip_l2, sizeof(route_tip_l2),
                                               "Navegación libre en alta mar");
-                                std::snprintf(route_tip_l3, sizeof(route_tip_l3), "Clic izq. para zarpar");
+                                std::snprintf(route_tip_l3, sizeof(route_tip_l3),
+                                              naval_enemy_in_rng ? "ENEMIGO EN ALCANCE desde destino | Clic izq."
+                                                                 : "Clic izq. para zarpar");
+                            }
+                            if (naval_rng_km > 0) {
+                                append_tip_range(route_tip_l1, sizeof(route_tip_l1), naval_rng_km, false, naval_enemy_in_rng);
                             }
                         } else {
                             std::snprintf(route_tip_l1, sizeof(route_tip_l1),
@@ -9731,7 +9910,9 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                         }
                     }
                 } else if ((app->mil_target_mode == MilTargetMode::Move && sa->domain == engine::military::UnitDomain::Land) ||
-                           (dst_pid != engine::world::kNoProvince && dst_pid < app->world.provinces.size())) {
+                           (app->mil_target_mode != MilTargetMode::AirPatrol &&
+                            app->mil_target_mode != MilTargetMode::AirIntercept &&
+                            dst_pid != engine::world::kNoProvince && dst_pid < app->world.provinces.size())) {
                     if (app->mil_target_mode == MilTargetMode::Move) {
                         const float road_snap_px = std::clamp(28.0f / std::max(1.0f, smooth_zoom), 8.0f, 28.0f);
                         engine::military::RoadPointPick pick;
@@ -9796,6 +9977,19 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                                                                ox + x1, oy + kTopBarHeight + y1, pc, 2, 3);
                         }
 
+                        int move_rng_km = 0;
+                        bool move_enemy_in_rng = false;
+                        const float move_rng_px = sa_is_balloon
+                            ? (app->mil.unit_view_range_km(engine::military::UnitType::ObservationBalloon) / km_per_px)
+                            : app->mil.army_bombard_range_px(sa->id);
+                        if (move_rng_px > 1.0f) {
+                            const float rx_w = pick.valid ? pick.world_x
+                                : (dst_pid < app->world.provinces.size() ? app->world.provinces[dst_pid].center_x : static_cast<float>(hmx));
+                            const float ry_w = pick.valid ? pick.world_y
+                                : (dst_pid < app->world.provinces.size() ? app->world.provinces[dst_pid].center_y : static_cast<float>(hmy));
+                            draw_cursor_range_preview(rx_w, ry_w, move_rng_px, sa_is_balloon ? 1 : 0, move_rng_km, move_enemy_in_rng);
+                        }
+
                         if (pick.valid) {
                             int tx_s = 0, ty_s = 0;
                             app->camera.world_to_screen(pick.world_x, pick.world_y, tx_s, ty_s);
@@ -9837,9 +10031,13 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                                     static_cast<double>(dist_px) * static_cast<double>(app->mil.config().map_km_per_px)));
                                 std::snprintf(route_tip_l1, sizeof(route_tip_l1),
                                               "ETA: %s | Dist.: %d km", eta_b, dist_km);
+                                if (move_rng_km > 0) {
+                                    append_tip_range(route_tip_l1, sizeof(route_tip_l1), move_rng_km, sa_is_balloon, move_enemy_in_rng);
+                                }
                                 if (sa->domain == engine::military::UnitDomain::Air) {
                                     std::snprintf(route_tip_l2, sizeof(route_tip_l2),
-                                                  "Vuelo directo (~%d km/h)",
+                                                  sa_is_balloon ? "Globo: recon. 300 km + AA (+40%%) (~%d km/h)"
+                                                                : "Vuelo directo (~%d km/h)",
                                                   app->mil.effective_army_speed_kmh(sa->id, sa->location_province));
                                 } else if (check_pid >= app->world.provinces.size()) {
                                     std::snprintf(route_tip_l2, sizeof(route_tip_l2),
@@ -9861,6 +10059,9 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                                 if (neutral_trespass) {
                                     std::snprintf(route_tip_l3, sizeof(route_tip_l3),
                                                   "AVISO: Territorio neutral (activará guerra)");
+                                } else if (!sa_is_balloon && move_enemy_in_rng) {
+                                    std::snprintf(route_tip_l3, sizeof(route_tip_l3),
+                                                  "ENEMIGO EN ALCANCE desde destino | Clic izq.");
                                 } else if (sa->forced_march) {
                                     std::snprintf(route_tip_l3, sizeof(route_tip_l3),
                                                   "Marcha forzada (+50%% vel., -5%% moral/h)");
@@ -9877,12 +10078,77 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                             }
                         }
                     } else {
+                        const auto& dpr = app->world.provinces[dst_pid];
+                        if (app->mil_target_mode == MilTargetMode::AttackMove ||
+                            app->mil_target_mode == MilTargetMode::AddWaypoint) {
+                            const float preview_r_px = sa_is_balloon
+                                ? (app->mil.unit_view_range_km(engine::military::UnitType::ObservationBalloon) / km_per_px)
+                                : app->mil.army_bombard_range_px(sa->id);
+                            int pr_km = 0;
+                            bool pr_enemy = false;
+                            if (preview_r_px > 1.0f) {
+                                draw_cursor_range_preview(dpr.center_x, dpr.center_y, preview_r_px,
+                                                          sa_is_balloon ? 1 : 0, pr_km, pr_enemy);
+                            }
+                            if (pr_km > 0 && !app->show_main_menu && !app->show_scenario_panel && app->mouse_ly < kCtxBarY) {
+                                has_route_tip = true;
+                                route_tip_ax = ox + app->mouse_lx;
+                                route_tip_ay = oy + app->mouse_ly;
+                                std::snprintf(route_tip_title, sizeof(route_tip_title),
+                                              app->mil_target_mode == MilTargetMode::AttackMove ? "MOV+ATQ -> %.24s" : "ESCALA -> %.24s",
+                                              dpr.name.c_str());
+                                std::snprintf(route_tip_l1, sizeof(route_tip_l1),
+                                              "Alcance futuro: ~%d km%s", pr_km, pr_enemy ? " (ENEMIGO EN ALCANCE)" : "");
+                                std::snprintf(route_tip_l2, sizeof(route_tip_l2),
+                                              "Clic izq. para confirmar destino");
+                            }
+                        }
                         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
                         app->camera.world_to_screen(sx0_w, sy0_w, x0, y0);
-                        app->camera.world_to_screen(app->world.provinces[dst_pid].center_x,
-                                                    app->world.provinces[dst_pid].center_y, x1, y1);
+                        app->camera.world_to_screen(dpr.center_x, dpr.center_y, x1, y1);
                         engine::military::draw_dashed_line(app->renderer, ox + x0, oy + kTopBarHeight + y0,
                                                            ox + x1, oy + kTopBarHeight + y1, Color{240, 140, 72, 255}, 3, 2);
+                    }
+                }
+                if (app->mil_target_mode == MilTargetMode::AirPatrol ||
+                    app->mil_target_mode == MilTargetMode::AirIntercept) {
+                    const bool is_interc = (app->mil_target_mode == MilTargetMode::AirIntercept);
+                    const float px_w = (dst_pid < app->world.provinces.size())
+                                           ? app->world.provinces[dst_pid].center_x
+                                           : static_cast<float>(hmx);
+                    const float py_w = (dst_pid < app->world.provinces.size())
+                                           ? app->world.provinces[dst_pid].center_y
+                                           : static_cast<float>(hmy);
+                    const float p_rad_px = sa_is_balloon
+                        ? (app->mil.unit_view_range_km(engine::military::UnitType::ObservationBalloon) / km_per_px)
+                        : static_cast<float>(std::max(24, sa->patrol_radius_px));
+                    int p_km = 0;
+                    bool p_enemy = false;
+                    draw_cursor_range_preview(px_w, py_w, p_rad_px, sa_is_balloon ? 1 : 2, p_km, p_enemy);
+                    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+                    app->camera.world_to_screen(sx0_w, sy0_w, x0, y0);
+                    app->camera.world_to_screen(px_w, py_w, x1, y1);
+                    const Color pc = sa_is_balloon ? Color{96, 212, 236, 255}
+                                   : (is_interc ? Color{246, 204, 96, 255} : Color{118, 224, 192, 255});
+                    engine::military::draw_dashed_line(app->renderer, ox + x0, oy + kTopBarHeight + y0,
+                                                       ox + x1, oy + kTopBarHeight + y1, pc, 3, 2);
+                    if (!app->show_main_menu && !app->show_scenario_panel && app->mouse_ly < kCtxBarY) {
+                        has_route_tip = true;
+                        route_tip_ax = ox + app->mouse_lx;
+                        route_tip_ay = oy + app->mouse_ly;
+                        const char* zname = (dst_pid < app->world.provinces.size())
+                                                ? app->world.provinces[dst_pid].name.c_str()
+                                                : "ZONA AÉREA";
+                        std::snprintf(route_tip_title, sizeof(route_tip_title), "%s -> %.22s",
+                                      sa_is_balloon ? "RECON. GLOBO" : (is_interc ? "INTERCEPTAR" : "PATRULLA AÉREA"),
+                                      zname);
+                        std::snprintf(route_tip_l1, sizeof(route_tip_l1),
+                                      "Radio de cobertura: ~%d km%s", p_km, p_enemy ? " (HOSTIL EN ZONA)" : "");
+                        std::snprintf(route_tip_l2, sizeof(route_tip_l2),
+                                      sa_is_balloon ? "Vigilancia continua 300 km + defensa AA"
+                                                    : (is_interc ? "Interceptación automática de escuadrones"
+                                                                 : "Barridos autónomos y bombardeo en radio"));
+                        std::snprintf(route_tip_l3, sizeof(route_tip_l3), "Clic izq. para fijar zona");
                     }
                 }
                 if (app->mil_target_mode == MilTargetMode::RangedAttack) {
@@ -11308,24 +11574,89 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                     draw_bitmap_text(app->renderer, tx + 11, uy, uline, kTextCream, 1, maxw - 12);
                 }
 
-                draw_btn_offset(kMilBtnMoveMode, app->mil_target_mode == MilTargetMode::Move, kTextBrass);
-                draw_btn_offset(kMilBtnAtkMode, app->mil_target_mode == MilTargetMode::RangedAttack, kTextWarn);
+                auto draw_btn_lbl = [&](const HudButton& b, const char* lbl, bool active, Color text_c) {
+                    const HudButton shifted{b.x + ox, b.y + oy, b.w, b.h, lbl};
+                    draw_button(app->renderer, shifted, active, kBtnIdle, kBtnActive, kBarBorder, text_c);
+                };
+                const bool is_land = (sa->domain == engine::military::UnitDomain::Land);
+                const bool is_naval = (sa->domain == engine::military::UnitDomain::Naval);
+                const bool is_air = (sa->domain == engine::military::UnitDomain::Air);
+                const bool is_balloon = is_air && app->mil.is_observation_balloon_only(*sa);
+                const bool is_carrying = is_naval && sa->is_carrying_troops();
+                const bool has_ranged = !is_balloon && (app->mil.army_bombard_range_px(sa->id) > 1.0f);
+                bool has_fighter = false;
+                if (is_air && !is_balloon) {
+                    for (const auto& ug : sa->units) {
+                        if (ug.quantity > 0 && ug.type == engine::military::UnitType::Fighter) {
+                            has_fighter = true;
+                            break;
+                        }
+                    }
+                }
+
+                // Fila 1: movimiento / ataque / detener / retirada
+                draw_btn_lbl(kMilBtnMoveMode,
+                             is_naval ? "ZARPAR" : (is_air ? (is_balloon ? "MOV./EMB" : "REUBIC.") : "ORD.MOV"),
+                             app->mil_target_mode == MilTargetMode::Move,
+                             is_naval ? Color{108, 212, 240, 255} : (is_air ? Color{118, 224, 192, 255} : kTextBrass));
+                if (!is_balloon) {
+                    const char* atk_lbl = is_naval ? (has_ranged ? "BOMB." : "SIN CAÑ")
+                                        : is_air   ? "ATQ.DIR"
+                                                   : (has_ranged ? "ATQ.DIS" : "SIN ART");
+                    draw_btn_lbl(kMilBtnAtkMode, atk_lbl,
+                                 app->mil_target_mode == MilTargetMode::RangedAttack,
+                                 (has_ranged || (is_air && !is_balloon)) ? kTextWarn : kTextMuted);
+                }
                 draw_btn_offset(kMilBtnCancel, false, kTextCream);
-                draw_btn_offset(kMilBtnRetreat, false, kTextWarn);
+                if (!is_balloon) {
+                    draw_btn_offset(kMilBtnRetreat, false, kTextWarn);
+                }
+
+                // Fila 2: dividir / fusionar / marcha forzada (solo tierra) / disolver
                 draw_btn_offset(kMilBtnSplit, false, kTextCream);
                 draw_btn_offset(kMilBtnMerge, false, kTextCream);
-                draw_btn_offset(kMilBtnForceMarch, sa->forced_march, sa->forced_march ? Color{246, 184, 72, 255} : kTextCream);
+                if (is_land) {
+                    draw_btn_offset(kMilBtnForceMarch, sa->forced_march, sa->forced_march ? Color{246, 184, 72, 255} : kTextCream);
+                }
                 draw_btn_offset(kMilBtnDestroy, false, kTextWarn);
-                draw_btn_offset(kMilBtnPosture, sa->posture != engine::military::CombatPosture::Defensive,
-                                sa->posture == engine::military::CombatPosture::Offensive ? kTextWarn :
-                                sa->posture == engine::military::CombatPosture::Passive ? Color{108, 212, 240, 255} : kTextGood);
-                draw_btn_offset(kMilBtnGarrison, sa->garrison_mode, sa->garrison_mode ? Color{118, 224, 128, 255} : kTextCream);
-                draw_btn_offset(kMilBtnAtkMove, app->mil_target_mode == MilTargetMode::AttackMove, kTextWarn);
-                draw_btn_offset(kMilBtnWaypoint, app->mil_target_mode == MilTargetMode::AddWaypoint, Color{108, 212, 240, 255});
-                draw_btn_offset(kMilBtnAirPatrol, app->mil_target_mode == MilTargetMode::AirPatrol, Color{118, 224, 192, 255});
-                draw_btn_offset(kMilBtnAirInterc, app->mil_target_mode == MilTargetMode::AirIntercept, kTextBrass);
+
+                // Fila 3: postura (tierra/naval) / guarnición (tierra) o desembarco (naval con carga) / mov+atq (tierra) / escala (tierra/naval)
+                if (is_land || is_naval) {
+                    draw_btn_offset(kMilBtnPosture, sa->posture != engine::military::CombatPosture::Defensive,
+                                    sa->posture == engine::military::CombatPosture::Offensive ? kTextWarn :
+                                    sa->posture == engine::military::CombatPosture::Passive ? Color{108, 212, 240, 255} : kTextGood);
+                }
+                if (is_carrying) {
+                    draw_btn_lbl(kMilBtnGarrison, "DESEMB.",
+                                 app->mil_target_mode == MilTargetMode::Disembark,
+                                 Color{118, 240, 152, 255});
+                } else if (is_land) {
+                    draw_btn_offset(kMilBtnGarrison, sa->garrison_mode, sa->garrison_mode ? Color{118, 224, 128, 255} : kTextCream);
+                }
+                if (is_land) {
+                    draw_btn_offset(kMilBtnAtkMove, app->mil_target_mode == MilTargetMode::AttackMove, kTextWarn);
+                }
+                if (is_land || is_naval) {
+                    draw_btn_lbl(kMilBtnWaypoint, is_naval ? "ESCALA" : "WAYPT",
+                                 app->mil_target_mode == MilTargetMode::AddWaypoint,
+                                 Color{108, 212, 240, 255});
+                }
+
+                // Fila 4: patrulla/interceptación (solo aire/globo) / cancelar todo / limpiar escalas (tierra/naval)
+                if (is_air) {
+                    draw_btn_lbl(kMilBtnAirPatrol, is_balloon ? "RECON." : "PATR.",
+                                 app->mil_target_mode == MilTargetMode::AirPatrol,
+                                 is_balloon ? Color{96, 212, 236, 255} : Color{118, 224, 192, 255});
+                    if (!is_balloon) {
+                        draw_btn_lbl(kMilBtnAirInterc, has_fighter ? "INTERC." : "NO CAZA",
+                                     app->mil_target_mode == MilTargetMode::AirIntercept,
+                                     has_fighter ? kTextBrass : kTextMuted);
+                    }
+                }
                 draw_btn_offset(kMilBtnCancelAll, false, kTextWarn);
-                draw_btn_offset(kMilBtnClrWp, false, kTextCream);
+                if (is_land || is_naval) {
+                    draw_btn_offset(kMilBtnClrWp, false, kTextCream);
+                }
             }
         } else if (app->mil_tab == MilTab::Recruit) {
             draw_btn_offset(kMilBtnUnitPrev, false, kTextCream);

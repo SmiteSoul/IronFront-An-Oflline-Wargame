@@ -83,6 +83,12 @@ bool NavalGraph::segment_is_pure_water(
     if (!is_water(x0, y0) || !is_water(x1, y1)) {
         return false;
     }
+    // Normalizar orden de extremos para garantizar simetría estricta (A->B == B->A)
+    // en pasos diagonales del supercover Bresenham.
+    if (x0 > x1 || (x0 == x1 && y0 > y1)) {
+        std::swap(x0, x1);
+        std::swap(y0, y1);
+    }
     std::uint8_t min_wd = 255U;
     auto visit_ok = [&](int px, int py) noexcept -> bool {
         if (!is_water(px, py)) return false;
@@ -630,8 +636,12 @@ void NavalGraph::build(
                     }
                 }
                 if (best_j == pts.size() - 1U) {
-                    const float d = node_dist(nodes_[cur_node], nodes_[to_node]);
-                    add_undirected_edge(cur_node, to_node, d, best_min_wd <= kStraitMaxWaterDist);
+                    std::uint8_t check_wd = best_min_wd;
+                    if (segment_is_pure_water(round_px(nodes_[cur_node].x), round_px(nodes_[cur_node].y),
+                                              round_px(nodes_[to_node].x), round_px(nodes_[to_node].y), &check_wd)) {
+                        const float d = node_dist(nodes_[cur_node], nodes_[to_node]);
+                        add_undirected_edge(cur_node, to_node, d, check_wd <= kStraitMaxWaterDist);
+                    }
                     break;
                 }
 

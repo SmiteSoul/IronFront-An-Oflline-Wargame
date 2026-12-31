@@ -1051,6 +1051,134 @@ core::Error build_real_world_map(
         }
     }
 
+    // 3b. Abrir estrechos navegables históricos (Bósforo, Mármara, Dardanelos) cuando el escenario
+    //     cubre el Mar Negro y el Egeo, evitando que el rasterizado de baja resolución los selle.
+    if (period.min_lon <= 25.5 && period.max_lon >= 30.0 &&
+        period.min_lat <= 39.5 && period.max_lat >= 41.8) {
+        auto carve_water_pixel = [&](int px, int py) {
+            if (px < 0 || py < 0 || px >= map_width || py >= map_height) return;
+            const std::size_t idx = static_cast<std::size_t>(py) * static_cast<std::size_t>(map_width) +
+                                    static_cast<std::size_t>(px);
+            out_world.land_mask[idx] = 0U;
+            out_world.landmass_id[idx] = 0U;
+            out_world.province_map[idx] = world::kNoProvince;
+            out_ctx.neighbor_land_mask[idx] = 0U;
+            out_ctx.neighbor_border_mask[idx] = 0U;
+        };
+        auto carve_strait_segment = [&](float lon0, float lat0, float lon1, float lat1, int radius) {
+            float fx0 = 0.0f, fy0 = 0.0f, fx1 = 0.0f, fy1 = 0.0f;
+            out_ctx.projection.lonlat_to_map(lon0, lat0, fx0, fy0);
+            out_ctx.projection.lonlat_to_map(lon1, lat1, fx1, fy1);
+            int x0 = static_cast<int>(std::lround(fx0));
+            int y0 = static_cast<int>(std::lround(fy0));
+            const int x1 = static_cast<int>(std::lround(fx1));
+            const int y1 = static_cast<int>(std::lround(fy1));
+            const int dx = std::abs(x1 - x0);
+            const int dy = std::abs(y1 - y0);
+            const int sx = (x0 < x1) ? 1 : -1;
+            const int sy = (y0 < y1) ? 1 : -1;
+            int err = dx - dy;
+            while (true) {
+                for (int oy = -radius; oy <= radius; ++oy) {
+                    for (int ox = -radius; ox <= radius; ++ox) {
+                        if (std::abs(ox) + std::abs(oy) <= radius) {
+                            carve_water_pixel(x0 + ox, y0 + oy);
+                        }
+                    }
+                }
+                if (x0 == x1 && y0 == y1) break;
+                const int e2 = err * 2;
+                if (e2 > -dy) {
+                    err -= dy;
+                    // Garantizar 4-conectividad ortogonal al dar paso diagonal
+                    if (e2 < dx) {
+                        carve_water_pixel(x0 + sx, y0);
+                        carve_water_pixel(x0, y0 + sy);
+                    }
+                    x0 += sx;
+                }
+                if (e2 < dx) {
+                    err += dx;
+                    y0 += sy;
+                }
+            }
+        };
+        // Bósforo (Mar Negro -> Mármara)
+        carve_strait_segment(29.15f, 41.32f, 29.06f, 41.10f, 1);
+        carve_strait_segment(29.06f, 41.10f, 28.98f, 40.98f, 1);
+        carve_strait_segment(28.98f, 40.98f, 28.88f, 40.82f, 1);
+        // Tránsito abierto por el Mar de Mármara
+        carve_strait_segment(28.88f, 40.82f, 27.60f, 40.66f, 1);
+        carve_strait_segment(27.60f, 40.66f, 26.82f, 40.46f, 1);
+        // Dardanelos (Mármara -> Egeo)
+        carve_strait_segment(26.82f, 40.46f, 26.44f, 40.18f, 1);
+        carve_strait_segment(26.44f, 40.18f, 26.14f, 39.96f, 1);
+        carve_strait_segment(26.14f, 39.96f, 25.75f, 39.88f, 1);
+    }
+
+    // 3c. Calcular `landmass_id` real por 4-conectividad (continente vs islas como
+    //     Gran Bretaña, Irlanda, Cerdeña, Sicilia, Córcega, Creta, Chipre, Malta, Gotland).
+    {
+        out_world.landmass_id.assign(px_count, 0U);
+        std::vector<std::uint32_t> bfs_q;
+        bfs_q.reserve(px_count / 2U + 16U);
+        std::uint16_t next_lm = 1U;
+        constexpr int kDx4[4] = {1, -1, 0, 0};
+        constexpr int kDy4[4] = {0, 0, 1, -1};
+        for (int y = 0; y < map_height; ++y) {
+            for (int x = 0; x < map_width; ++x) {
+                const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(map_width) +
+                                        static_cast<std::size_t>(x);
+                const bool is_land = (out_world.land_mask[idx] != 0U || out_ctx.neighbor_land_mask[idx] != 0U);
+                if (!is_land || out_world.landmass_id[idx] != 0U) continue;
+                const std::uint16_t lm = next_lm;
+                if (next_lm < 65534U) ++next_lm;
+                bfs_q.clear();
+                bfs_q.push_back(static_cast<std::uint32_t>(idx));
+                out_world.landmass_id[idx] = lm;
+                std::size_t head = 0U;
+                while (head < bfs_q.size()) {
+                    const std::uint32_t cur = bfs_q[head++];
+                    const int cx = static_cast<int>(cur % static_cast<std::uint32_t>(map_width));
+                    const int cy = static_cast<int>(cur / static_cast<std::uint32_t>(map_width));
+                    for (int d = 0; d < 4; ++d) {
+                        const int nx = cx + kDx4[d];
+                        const int ny = cy + kDy4[d];
+                        if (nx < 0 || ny < 0 || nx >= map_width || ny >= map_height) continue;
+                        const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(map_width) +
+                                                 static_cast<std::size_t>(nx);
+                        if (out_world.landmass_id[nidx] != 0U) continue;
+                        if (out_world.land_mask[nidx] != 0U || out_ctx.neighbor_land_mask[nidx] != 0U) {
+                            out_world.landmass_id[nidx] = lm;
+                            bfs_q.push_back(static_cast<std::uint32_t>(nidx));
+                        }
+                    }
+                }
+            }
+        }
+        std::vector<std::unordered_map<std::uint16_t, std::uint32_t>> prov_lm_votes(out_world.provinces.size());
+        for (std::size_t i = 0; i < px_count; ++i) {
+            const std::uint16_t pid = out_world.province_map[i];
+            const std::uint16_t lm = out_world.landmass_id[i];
+            if (pid < out_world.provinces.size() && lm != 0U) {
+                ++prov_lm_votes[pid][lm];
+            }
+        }
+        for (std::size_t pi = 0; pi < out_world.provinces.size(); ++pi) {
+            std::uint16_t best_lm = out_world.provinces[pi].landmass_id;
+            std::uint32_t best_votes = 0U;
+            for (const auto& kv : prov_lm_votes[pi]) {
+                if (kv.second > best_votes) {
+                    best_votes = kv.second;
+                    best_lm = kv.first;
+                }
+            }
+            if (best_votes > 0U) {
+                out_world.provinces[pi].landmass_id = best_lm;
+            }
+        }
+    }
+
     // 4. Bandas costeras rápidas sobre agua alrededor de tierra jugable y de contexto
     for (int y = 0; y < map_height; ++y) {
         for (int x = 0; x < map_width; ++x) {

@@ -28,7 +28,10 @@ enum class ArmyUiAction : std::uint8_t {
     StartAttackMove = 3,
     StartWaypoint = 4,
     OpenProvinceCity = 5,
-    CenterOnArmy = 6
+    CenterOnArmy = 6,
+    StartAirPatrol = 7,
+    StartAirIntercept = 8,
+    StartDisembark = 9
 };
 
 struct ArmyUiState {
