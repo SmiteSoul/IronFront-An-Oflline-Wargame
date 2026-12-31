@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Iron Front — Gran Estrategia Histórica (1908–1914)</title>
+    <meta
+      name="description"
+      content="Juego de gran estrategia histórica en C++17 / SDL2 / WebAssembly con mapa estratégico, economía, diplomacia, mercado, coaliciones y prensa diaria."
+    />
+    <meta property="og:title" content="Iron Front — Gran Estrategia Histórica (1908–1914)" />
+    <meta
+      property="og:description"
+      content="Juego de gran estrategia histórica en C++17 / SDL2 / WebAssembly con mapa estratégico, economía, diplomacia, mercado, coaliciones y prensa diaria."
+    />
+    <meta property="og:type" content="website" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #0a0f14;
+        color: #d6e2ec;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+      }
+
+      #canvas-frame {
+        position: relative;
+        width: min(100vw, calc(100vh * 16 / 9));
+        aspect-ratio: 16 / 9;
+        background: #0c1014;
+      }
+
+      #canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        outline: none;
+        cursor: crosshair;
+        image-rendering: -moz-crisp-edges;
+        image-rendering: crisp-edges;
+        image-rendering: pixelated;
+      }
+
+      #status {
+        position: fixed;
+        bottom: 8px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 4px 10px;
+        background: rgba(10, 15, 20, 0.85);
+        border: 1px solid #2b3c4d;
+        font-size: 12px;
+        color: #8fa3b5;
+        text-align: center;
+        pointer-events: none;
+      }
+
+      #status.ready {
+        display: none;
+      }
+
+      #status.error {
+        display: block;
+        color: #f08a7e;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="canvas-frame">
+      <canvas
+        id="canvas"
+        width="960"
+        height="540"
+        tabindex="0"
+        oncontextmenu="event.preventDefault()"
+      ></canvas>
+    </div>
+    <div id="status">Cargando iron_front.wasm...</div>
+
+    <script>
+      (function () {
+        var canvas = document.getElementById("canvas");
+        var statusEl = document.getElementById("status");
+
+        canvas.addEventListener("pointerdown", function () {
+          canvas.focus();
+        });
+
+        window.addEventListener(
+          "keydown",
+          function (event) {
+            if (
+              event.key === "ArrowUp" ||
+              event.key === "ArrowDown" ||
+              event.key === "ArrowLeft" ||
+              event.key === "ArrowRight" ||
+              event.key === " "
+            ) {
+              event.preventDefault();
+            }
+          },
+          { passive: false }
+        );
+
+        window.Module = {
+          canvas: canvas,
+          locateFile: function (path) {
+            return "./" + path + "?v=61";
+          },
+          print: function (text) {
+            console.log(text);
+          },
+          printErr: function (text) {
+            console.error(text);
+          },
+          setStatus: function (text) {
+            if (text && text.length > 0) {
+              statusEl.textContent = text;
+            }
+          },
+          onRuntimeInitialized: function () {
+            statusEl.textContent = "Módulo WebAssembly cargado (iron_front.wasm)";
+            statusEl.className = "ready";
+            canvas.focus();
+          },
+          onAbort: function (what) {
+            statusEl.textContent = "Error en WebAssembly: " + String(what);
+            statusEl.className = "error";
+          }
+        };
+
+        canvas.addEventListener("webglcontextlost", function (event) {
+          event.preventDefault();
+          statusEl.textContent = "Se perdió el contexto gráfico WebGL.";
+          statusEl.className = "error";
+        });
+      })();
+    </script>
+    <script src="./iron_front.js?v=61" defer></script>
+  </body>
+</html>
