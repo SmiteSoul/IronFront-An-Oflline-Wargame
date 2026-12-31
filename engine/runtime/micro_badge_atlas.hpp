@@ -120,6 +120,33 @@ public:
         return true;
     }
 
+    // --- Acceso para el renderizado por lotes (UnitRenderBatch): una sola textura
+    // por familia (iconos/banderas/glifos) dibujada con SDL_RenderGeometry. ---
+    SDL_Texture* unit_icon_texture() const noexcept { return unit_icons_tex_; }
+    SDL_Texture* mini_flag_texture() const noexcept { return mini_flags_tex_; }
+    SDL_Texture* glyph_texture() const noexcept { return glyph_tex_; }
+
+    bool unit_icon_src_rect(military::UnitType type, SDL_Rect& out) const noexcept {
+        const int idx = static_cast<int>(type);
+        if (idx < 0 || idx >= kUnitIconCount) return false;
+        out = SDL_Rect{idx * kUnitIconSize, 0, kUnitIconSize, kUnitIconSize};
+        return true;
+    }
+
+    bool mini_flag_src_rect(std::uint8_t nation_idx, SDL_Rect& out) const noexcept {
+        if (nation_idx >= kMaxFlagNations) return false;
+        out = SDL_Rect{static_cast<int>(nation_idx) * kMiniFlagW, 0, kMiniFlagW, kMiniFlagH};
+        return true;
+    }
+
+    bool glyph_src_rect(std::uint32_t cp, SDL_Rect& out) const noexcept {
+        const int slot = codepoint_to_slot(cp);
+        if (slot < 0) return false;
+        out = SDL_Rect{(slot % kGlyphCols) * kGlyphCellW, (slot / kGlyphCols) * kGlyphCellH,
+                       kGlyphCellW, kGlyphCellH};
+        return true;
+    }
+
     /// Fija color/opacidad una vez antes de dibujar una cadena completa (evita cambiar estado por carácter).
     void prepare_glyph_batch(graphics::Color col) const noexcept {
         if (glyph_tex_ == nullptr) return;
