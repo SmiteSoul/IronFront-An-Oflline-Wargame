@@ -1035,30 +1035,31 @@ struct AIConfig {
     std::int32_t war_min_readiness_pct = 105;
 
     // Configuración de espionaje clásico (compatibilidad)
+    // Costes/tiempos de espionaje reducidos al 50% para eliminar la fricción de tipo pay2win.
     std::array<EspionageOpConfig, 4> espionage = {{
-        {45, 12 * simulation::kSecondsPerHour, 72, 20}, // Reconocimiento militar
-        {55, 18 * simulation::kSecondsPerHour, 65, 25}, // Inteligencia económica
-        {40, simulation::kSecondsPerDay,       80, 10}, // Contraespionaje
-        {95, simulation::kSecondsPerDay,       45, 42}  // Sabotaje
+        {23,  6 * simulation::kSecondsPerHour, 72, 20}, // Reconocimiento militar
+        {28,  9 * simulation::kSecondsPerHour, 65, 25}, // Inteligencia económica
+        {20, 12 * simulation::kSecondsPerHour, 80, 10}, // Contraespionaje
+        {48, 12 * simulation::kSecondsPerHour, 45, 42}  // Sabotaje
     }};
 
-    // Configuración de red persistente de agentes (Prompt 16)
+    // Configuración de red persistente de agentes (costes money/recursos y tiempos al 50%)
     std::int32_t max_agents_per_nation = 6;
-    std::int64_t agent_recruit_cost_money = 75;
-    std::int64_t agent_recovery_cost_money = 90;
-    std::int64_t agent_recovery_seconds = 2 * simulation::kSecondsPerDay;
-    std::int64_t agent_transfer_seconds = 12 * simulation::kSecondsPerHour;
-    std::int64_t sabotage_duration_seconds = 4 * simulation::kSecondsPerDay;
+    std::int64_t agent_recruit_cost_money = 38;
+    std::int64_t agent_recovery_cost_money = 45;
+    std::int64_t agent_recovery_seconds = simulation::kSecondsPerDay;
+    std::int64_t agent_transfer_seconds = 6 * simulation::kSecondsPerHour;
+    std::int64_t sabotage_duration_seconds = 2 * simulation::kSecondsPerDay;
     std::array<AgentMissionConfig, kAgentMissionCount> agent_missions = {{
-        {10, 12 * simulation::kSecondsPerHour, 76, 14, 18}, // ContinuousRecon
-        {12, 18 * simulation::kSecondsPerHour, 70, 18, 22}, // EconomicIntel
-        {10, simulation::kSecondsPerDay,       82,  4,  8}, // CounterEspionage
-        {18, simulation::kSecondsPerDay,       55, 36, 36}, // EconomicSabotage
-        {20, simulation::kSecondsPerDay,       52, 40, 40}, // MilitarySabotage
-        {11, 16 * simulation::kSecondsPerHour, 72, 16, 20}, // ConstructionWatch
-        {16, simulation::kSecondsPerDay,       58, 30, 32}, // DiplomaticIntercept
-        {13, 12 * simulation::kSecondsPerHour, 74, 18, 22}, // MilitaryMovementWatch
-        {24, 36 * simulation::kSecondsPerHour, 46, 48, 45}  // StrategicIntelTheft
+        { 5,  6 * simulation::kSecondsPerHour, 76, 14, 18}, // ContinuousRecon
+        { 6,  9 * simulation::kSecondsPerHour, 70, 18, 22}, // EconomicIntel
+        { 5, 12 * simulation::kSecondsPerHour, 82,  4,  8}, // CounterEspionage
+        { 9, 12 * simulation::kSecondsPerHour, 55, 36, 36}, // EconomicSabotage
+        {10, 12 * simulation::kSecondsPerHour, 52, 40, 40}, // MilitarySabotage
+        { 6,  8 * simulation::kSecondsPerHour, 72, 16, 20}, // ConstructionWatch
+        { 8, 12 * simulation::kSecondsPerHour, 58, 30, 32}, // DiplomaticIntercept
+        { 7,  6 * simulation::kSecondsPerHour, 74, 18, 22}, // MilitaryMovementWatch
+        {12, 18 * simulation::kSecondsPerHour, 46, 48, 45}  // StrategicIntelTheft
     }};
 
     bool enable_personality_drift = true;
@@ -1095,6 +1096,8 @@ struct AIDiagnostics {
     std::uint64_t slider_adjustments = 0;
     std::uint64_t fiscal_recoveries = 0;
     std::uint64_t trade_offers_sent = 0;
+    std::uint64_t posture_changes = 0;     // Telemetría: cambios de postura de combate de la IA
+    std::uint64_t attack_moves_ordered = 0; // Telemetría: órdenes de attack-move de la IA
     std::uint64_t last_eval_us = 0;
     std::uint64_t ai_checksum = 0;
 };

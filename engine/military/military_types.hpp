@@ -331,11 +331,15 @@ struct MilitaryConfig {
     std::int32_t initial_organization = 85;
     std::int32_t retreat_morale_threshold = 22;
     std::int32_t morale_loss_per_round = 3;
-    std::int32_t isolation_morale_penalty = 5;
+    std::int32_t isolation_morale_penalty = 8; // Rodeo real: castigo de moral por ronda de combate
     std::int32_t victory_morale_gain = 6;
     std::int32_t defeat_morale_loss = 12;
     std::int32_t org_recovery_per_day = 12;
     std::int32_t morale_recovery_per_day = 8;
+    std::int32_t hp_recovery_pct_per_day = 5; // Curación al 100% del slider de Refuerzos; aplicada cada hora
+    std::int32_t isolated_combat_power_pct = 65; // Rodeo real: -35% potencia (antes -18%)
+    std::int32_t isolated_daily_morale_penalty = 6; // Rodeo real: desgaste diario de moral
+    std::int32_t isolated_daily_supply_penalty = 15; // Rodeo real: caída diaria de suministro
 
     // Economía y mantenimiento
     std::int64_t upkeep_cycle_seconds = simulation::kSecondsPerDay;
@@ -379,14 +383,14 @@ struct MilitaryConfig {
     std::int32_t connected_railroad_speed_pct = 250; // 250 % en corredor ferroviario continuo (Supremacy 1914)
     std::int32_t railroad_terrain_mitigation_pct = 75; // El ferrocarril mitiga el 75 % de la penalización por terreno
     float railroad_max_base_speed_px_h = 16.4f;      // Tope ~180 km/h (Blindado 72 km/h × 2.5)
-    std::int64_t railroad_build_time_seconds = 259200; // 72 h / 3 d de construcción canónica
+    std::int64_t railroad_build_time_seconds = 129600; // 36 h / 1.5 d (mitad del tiempo canónico)
     std::array<std::int64_t, economy::kResourceCount> railroad_build_cost = {0, 0, 18, 24, 16, 0, 0, 120};
     std::array<std::int64_t, economy::kResourceCount> railroad_upkeep_per_day = {0, 0, 0, 0, 2, 0, 0, 1};
 
     std::int32_t harbor_amphibious_time_pct = 50;     // -50 % tiempo de embarque y desembarco (1.5 h / 2.25 h)
     std::int32_t harbor_naval_departure_bonus_pct = 20; // +20 % velocidad de salida/llegada en puertos operativos
     float map_km_per_px = 11.0f;                      // Escala geográfica de referencia (~11 km/px en Europa 1914)
-    std::int64_t harbor_build_time_seconds = 259200; // 72 h / 3 d de construcción canónica
+    std::int64_t harbor_build_time_seconds = 129600; // 36 h / 1.5 d (mitad del tiempo canónico)
     std::array<std::int64_t, economy::kResourceCount> harbor_build_cost = {0, 0, 24, 16, 6, 0, 0, 100};
 
     // Posturas de combate, guarniciones y bonos tácticos
@@ -444,6 +448,7 @@ struct UnitGroup {
     std::int32_t hp_total = 0;
     std::int32_t experience = 0; // 0..100 (se conserva durante embarque y desembarco)
     OperationalState state = OperationalState::Active;
+    std::int32_t hp_recovery_rem = 0; // Acumulador transitorio de curación horaria (0..9999), no serializado
 };
 
 /// Fuerza terrestre embarcada dentro de una flota de transporte.

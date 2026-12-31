@@ -2540,9 +2540,26 @@ bool EconomicAI::select_recruit_target(
             if (pr.nation_id != ctx.nation_id) continue;
             if (!nation_can_recruit_unit_at(ctx, pr.id, ut)) continue;
             std::int32_t sc = 0;
+            std::int32_t morale = 80;
+            bool recently_occupied = false;
             if (ctx.pm != nullptr) {
                 const auto* ps = ctx.pm->province_state(pr.id);
-                if (ps != nullptr) sc += ps->morale / 4;
+                if (ps != nullptr) {
+                    morale = ps->morale;
+                    recently_occupied = (ps->recent_occupation_days >= 2);
+                }
+                sc += morale / 4;
+                // Corrección quirúrgica (a): penalización NO lineal de moral baja, más dura
+                // para infantería/caballería (calidad y ritmo) que para mecánicos (solo ritmo).
+                if (ut == military::UnitType::Infantry || ut == military::UnitType::Cavalry) {
+                    sc -= std::max(0, (70 - morale) * 2);
+                    if (morale >= 75) sc += 10;
+                } else {
+                    sc -= std::max(0, 60 - morale);
+                }
+                // Corrección quirúrgica (b): no reclutar en provincias aún en shock de ocupación
+                // mientras exista un núcleo estabilizado disponible.
+                if (recently_occupied) sc -= 40;
                 sc += static_cast<std::int32_t>(ctx.pm->building_level(pr.id, province::BuildingType::Factory)) * 12;
                 if (ut == military::UnitType::Infantry || ut == military::UnitType::Cavalry) {
                     sc += static_cast<std::int32_t>(ctx.pm->building_level(pr.id, province::BuildingType::Barracks)) * 24;
@@ -2552,7 +2569,9 @@ bool EconomicAI::select_recruit_target(
                     }
                 }
             }
-            if (pr.id == pref_front) sc += 25;
+            // Corrección quirúrgica (c): el frente solo atrae reclutamiento si tiene moral segura (>=65),
+            // igual que el filtro que ya se aplica para aeródromos avanzados.
+            if (pr.id == pref_front) sc += (morale >= 65) ? 25 : 8;
             if (pr.id == cap) sc += 10;
             if (pref_front != world::kNoProvince) {
                 const float d = province_dist_px_local(*ctx.world, pr.id, pref_front);
@@ -3646,6 +3665,101 @@ void LogisticsAI::execute_naval_warfare_and_patrols(
 // TacticalAI
 // ============================================================================
 
+void TacticalAI::manage_combat_postures(
+    const AIContext& ctx,
+    const ThreatReport& threats,
+    DecisionEngine& decisions) noexcept {
+    if (ctx.mil == nullptr || ctx.world == nullptr) return;
+
+    // Doctrina de veteranos de Supremacy 1914 / foros Bytro:
+    //  - La posición defensiva y el fort dan ventaja (infantería/AC rinden más en defensa):
+    //    mantener guarniciones y frentes atrincherados en Defensiva, sin salidas suicidas.
+    //  - El comando de Ataque (attack-move) es necesario para fijar/enganchar y capturar;
+    //    usarlo con superioridad o con pilas de caballería/blindados, no con tropas agotadas.
+    //  - Rotar y pasar a Pasiva las pilas con moral/salud crítica o rodeadas para recuperarse
+    //    en provincias de alta moral antes de volver al frente.
+    std::int32_t logged = 0;
+    std::int32_t atk_upgrades = 0;
+    for (const std::uint32_t aid : ctx.mil->armies_of_nation(ctx.nation_id)) {
+        const military::Army* a = ctx.mil->find_army(aid);
+        if (a == nullptr || !a->is_alive() || a->domain == military::UnitDomain::Air) continue;
+
+        std::int32_t max_hp = 0;
+        std::int32_t offensive_qty = 0;
+        for (const auto& ug : a->units) {
+            if (ug.quantity <= 0) continue;
+            max_hp += ug.quantity * military::unit_def(ctx.mil->config(), ug.type).max_hp;
+            if (ug.type == military::UnitType::Cavalry || ug.type == military::UnitType::Tank ||
+                ug.type == military::UnitType::ArmoredCar) {
+                offensive_qty += ug.quantity;
+            }
+        }
+        const std::int32_t hp_pct = (max_hp > 0) ? (a->total_hp() * 100) / max_hp : 100;
+        const std::int32_t qty = std::max<std::int32_t>(1, a->total_quantity());
+        const std::int32_t offensive_pct = (offensive_qty * 100) / qty;
+
+        const std::uint16_t loc = a->location_province;
+        const std::int32_t fort_lvl = (ctx.pm != nullptr && loc < ctx.world->provinces.size())
+            ? ctx.pm->building_level(loc, province::BuildingType::Fortress) : 0;
+        const auto* ps = (ctx.pm != nullptr && loc < ctx.world->provinces.size())
+            ? ctx.pm->province_state(loc) : nullptr;
+        const std::int32_t prov_morale = (ps != nullptr) ? ps->morale : 80;
+
+        const bool hold_fort = a->garrison_mode || (fort_lvl > 0 && a->move_event_id == simulation::kInvalidEventId);
+        const bool exhausted = a->morale < 40 || hp_pct < 45 ||
+                               (a->isolated && !a->garrison_mode && fort_lvl == 0);
+        const bool can_push = threats.active_war_fronts > 0 && a->morale >= 65 && hp_pct >= 70 &&
+                              !a->isolated && a->in_supply_range;
+
+        military::CombatPosture desired = military::CombatPosture::Defensive;
+        if (exhausted && !hold_fort && a->active_battle_id == military::kInvalidMilitaryId) {
+            desired = military::CombatPosture::Passive; // Retirada/recuperación sin enganchar combate
+        } else if (hold_fort) {
+            desired = military::CombatPosture::Defensive; // Fortaleza: ventaja defensiva
+        } else if (a->attack_move || a->delayed_attack_move) {
+            desired = military::CombatPosture::Offensive;
+        } else if (can_push && (offensive_pct >= 35 || (a->move_event_id != simulation::kInvalidEventId &&
+                                                       prov_morale >= 65))) {
+            desired = military::CombatPosture::Offensive;
+        }
+
+        if (desired != a->posture) {
+            (void)ctx.mil->set_combat_posture(aid, desired);
+            ++posture_changes_;
+            if (logged < 6) {
+                decisions.record_direct(ctx.nation_id, ctx.now, "Posturas", 60,
+                                        static_cast<std::int32_t>(desired),
+                                        "S1914: defensa en fortaleza, ofensiva con superioridad, pasiva al recuperar",
+                                        "Cambio de postura según doctrina de veteranos", "");
+                ++logged;
+            }
+        }
+
+        // Ascender una marcha simple hacia objetivo hostil a attack-move cuando la pila
+        // tiene iniciativa ofensiva y no está defendiendo una plaza fuerte.
+        if (atk_upgrades < 2 && !hold_fort && !exhausted && !a->attack_move &&
+            a->delayed_attack_move == false && can_push &&
+            a->active_battle_id == military::kInvalidMilitaryId &&
+            a->amphibious_state == military::AmphibiousState::None &&
+            a->delay_event_id == simulation::kInvalidEventId &&
+            a->move_event_id != simulation::kInvalidEventId &&
+            a->destination_province < ctx.world->provinces.size() &&
+            ctx.world->provinces[a->destination_province].nation_id != ctx.nation_id &&
+            offensive_pct >= 35) {
+            if (ctx.mil->issue_attack_move_order(aid, a->destination_province).is_ok()) {
+                ++attack_moves_ordered_;
+                ++atk_upgrades;
+                if (logged < 6) {
+                    decisions.record_direct(ctx.nation_id, ctx.now, "Posturas", 72, 2,
+                                            "S1914: attack-move solo con superioridad ofensiva",
+                                            "Ascenso de marcha a orden de ataque", "");
+                    ++logged;
+                }
+            }
+        }
+    }
+}
+
 void TacticalAI::execute(
     const AIContext& ctx,
     const ThreatReport& threats,
@@ -3654,6 +3768,9 @@ void TacticalAI::execute(
     std::int32_t& out_errors) {
     (void)out_errors;
     if (ctx.mil == nullptr || ctx.world == nullptr) return;
+
+    // 0. Doctrina de posturas de combate (antes de retiradas y maniobras).
+    manage_combat_postures(ctx, threats, decisions);
 
     // 1. Retiradas tácticas en batallas claramente desfavorables o con moral crítica.
     for (const military::ActiveBattle& b : ctx.mil->active_battles()) {

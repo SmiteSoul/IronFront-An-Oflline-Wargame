@@ -407,7 +407,11 @@ void AIManager::run_tactical_eval_now(std::uint8_t nation_id) {
     const AIContext ctx = make_context(nation_id, now);
     const ThreatReport tr = na.threats.evaluate(ctx);
     const std::size_t before = na.decisions.count();
+    const std::uint64_t p_before = na.tactical_ai.posture_changes();
+    const std::uint64_t am_before = na.tactical_ai.attack_moves_ordered();
     na.tactical_ai.execute(ctx, tr, na.decisions, na.retreats_ordered, na.planning_errors);
+    diagnostics_.posture_changes += na.tactical_ai.posture_changes() - p_before;
+    diagnostics_.attack_moves_ordered += na.tactical_ai.attack_moves_ordered() - am_before;
     if (na.decisions.count() > before) {
         ++na.decisions_made;
         ++diagnostics_.decisions_recorded;

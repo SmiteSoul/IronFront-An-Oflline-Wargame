@@ -350,7 +350,7 @@ public:
         std::int32_t& out_risk_pct) const noexcept;
 };
 
-/// IA táctica: retiradas, fusión/división de pilas (regla 20/50) y apoyo a distancia.
+/// IA táctica: posturas de combate, retiradas, fusión/división de pilas (regla 20/50) y apoyo a distancia.
 class TacticalAI {
 public:
     void execute(
@@ -359,6 +359,21 @@ public:
         DecisionEngine& decisions,
         std::int32_t& out_retreats,
         std::int32_t& out_errors);
+
+    std::uint64_t posture_changes() const noexcept { return posture_changes_; }
+    std::uint64_t attack_moves_ordered() const noexcept { return attack_moves_ordered_; }
+
+private:
+    /// Doctrina de posturas inspirada en guías/veteranos de Supremacy 1914:
+    /// defensa en fortalezas/puercoespín, ofensiva/attack-move al abrir brecha con superioridad,
+    /// pasiva para retirar y recuperar pilas con moral o salud crítica.
+    void manage_combat_postures(
+        const AIContext& ctx,
+        const ThreatReport& threats,
+        DecisionEngine& decisions) noexcept;
+
+    std::uint64_t posture_changes_ = 0;
+    std::uint64_t attack_moves_ordered_ = 0;
 };
 
 /// IA militar estratégica: guarniciones, reservas, ofensivas y defensa de múltiples frentes.
