@@ -28,7 +28,7 @@ MilitaryConfig make_default_military_config() noexcept {
         3.27f, // 36 km/h escala operativa (Supremacy 1914 canónico)
         0,   // alcance
         0, 0,
-        115200, // 32 h simple / 16 h doble recurso (Supremacy 1914 canónico a moral 100%)
+        57600, // 16 h simple / 8 h doble recurso (mitad del canónico 1x, a moral 100%)
         0, 1, // transport_capacity, cargo_weight
         {10, 0, 4, 4, 0, 0, 0, 20},
         {1, 0, 0, 0, 0, 0, 0, 1}
@@ -45,7 +45,7 @@ MilitaryConfig make_default_military_config() noexcept {
         4.36f, // 48 km/h (Supremacy 1914 canónico)
         0,
         0, 0,
-        172800, // 48 h / 2 d base (Supremacy 1914 canónico)
+        86400, // 24 h / 1 d base (mitad del canónico 1x)
         0, 2, // Caballería ocupa 2 espacios de carga
         {14, 4, 6, 4, 0, 0, 0, 35},
         {1, 1, 0, 0, 0, 0, 0, 2}
@@ -62,7 +62,7 @@ MilitaryConfig make_default_military_config() noexcept {
         2.27f, // 25 km/h (Supremacy 1914 canónico)
         1, // Alcance 1 salto provincial
         0, 0,
-        345600, // 96 h / 4 d en Fábrica Nv 1 (2d F2, 1d8h F3, 1d F4)
+        172800, // 48 h / 2 d en Fábrica Nv 1 (mitad del canónico)
         0, 2, // Artillería ocupa 2 espacios de carga
         {4, 2, 12, 16, 4, 2, 2, 50},
         {1, 0, 0, 0, 1, 1, 0, 3}
@@ -79,7 +79,7 @@ MilitaryConfig make_default_military_config() noexcept {
         6.55f, // 72 km/h (Supremacy 1914 canónico)
         0,
         0, 0,
-        172800, // 48 h / 2 d ref. Fábrica Nv 1 (24 h F2, 16 h F3, 12 h F4)
+        86400, // 24 h / 1 d ref. Fábrica Nv 1 (mitad del canónico)
         0, 2, // Blindado ocupa 2 espacios de carga
         {3, 1, 6, 18, 4, 4, 2, 55},
         {0, 0, 0, 0, 0, 1, 0, 2}
@@ -96,7 +96,7 @@ MilitaryConfig make_default_military_config() noexcept {
         2.73f, // 30 km/h (Supremacy 1914 canónico)
         0,
         0, 0,
-        259200, // 72 h / 3 d base (Supremacy 1914 canónico)
+        129600, // 36 h / 1.5 d base (mitad del canónico)
         0, 4, // Tanque pesado ocupa 4 espacios de carga
         {4, 2, 8, 32, 8, 10, 4, 95},
         {1, 0, 0, 1, 1, 1, 0, 4}
@@ -114,7 +114,7 @@ MilitaryConfig make_default_military_config() noexcept {
         1.91f, // 21 km/h convoy marítimo (Supremacy 1914 canónico)
         0,
         0, 0,
-        21600, // 6 h (exclusivo Iron Front)
+        10800, // 3 h (mitad del valor previo; exclusivo Iron Front)
         8, 0, // Cada buque de transporte aporta 8 espacios de carga
         {2, 2, 16, 10, 6, 2, 0, 35},
         {0, 0, 0, 0, 1, 0, 0, 2}
@@ -131,7 +131,7 @@ MilitaryConfig make_default_military_config() noexcept {
         2.73f, // 30 km/h (Supremacy 1914 canónico)
         0,
         0, 0,
-        259200, // 72 h / 3 d en Fábrica Nv 1 (36 h F2, 24 h F3, 18 h F4)
+        129600, // 36 h / 1.5 d en Fábrica Nv 1 (mitad del canónico)
         0, 0, // No transporta tropas
         {2, 2, 6, 24, 6, 8, 2, 70},
         {0, 0, 0, 0, 1, 1, 0, 3}
@@ -149,7 +149,7 @@ MilitaryConfig make_default_military_config() noexcept {
         1, // Bombardeo costero a 1 salto
         35, // Bono AA
         30, // Bono ASW
-        345600, // 96 h / 4 d ref. Fábrica Nv 1 (2d F2, 1d8h F3, 1d F4)
+        172800, // 48 h / 2 d ref. Fábrica Nv 1 (mitad del canónico)
         0, 0,
         {3, 3, 14, 30, 10, 8, 3, 90},
         {0, 0, 0, 0, 1, 1, 1, 4}
@@ -167,7 +167,7 @@ MilitaryConfig make_default_military_config() noexcept {
         1, // Alcance costero
         15,
         10,
-        345600, // 96 h / 4 d en Fábrica Nv 3 (3 d F4)
+        172800, // 48 h / 2 d en Fábrica Nv 3 (mitad del canónico)
         0, 0,
         {4, 4, 22, 52, 18, 16, 5, 140},
         {0, 1, 0, 1, 2, 2, 1, 7}
@@ -186,7 +186,7 @@ MilitaryConfig make_default_military_config() noexcept {
         1, // Alcance táctico rápido
         45, // Ventaja contra otras aeronaves
         0,
-        259200, // 72 h / 3 d en Fábrica Nv 2 (2 d F3, 1.5 d F4)
+        129600, // 36 h / 1.5 d en Fábrica Nv 2 (mitad del canónico)
         0, 0,
         {2, 2, 14, 12, 4, 8, 2, 65},
         {0, 0, 0, 0, 0, 1, 0, 3}
@@ -204,7 +204,7 @@ MilitaryConfig make_default_military_config() noexcept {
         1,
         0,
         0,
-        288000, // 80 h / 3 d 8 h ref. Fábrica Nv 2 (2d5h F3, 1d16h F4)
+        144000, // 40 h ref. Fábrica Nv 2 (mitad del canónico)
         0, 0,
         {2, 2, 20, 18, 6, 12, 4, 95},
         {0, 0, 0, 0, 1, 2, 0, 5}
@@ -224,7 +224,7 @@ MilitaryConfig make_default_military_config() noexcept {
         1.36f, // 15 km/h sobre ferrocarril (Supremacy 1914 canónico; sin multiplicador extra de riel)
         2, // Alcance largo de asedio ferroviario (2 saltos)
         0, 0,
-        345600, // 96 h / 4 d en Fábrica Nv 3 (3 d F4)
+        172800, // 48 h / 2 d en Fábrica Nv 3 (mitad del canónico)
         0, 0,  // No embarcable en transportes navales
         {0, 0, 10, 60, 26, 8, 6, 180},
         {0, 0, 0, 1, 2, 1, 0, 7}
@@ -243,7 +243,7 @@ MilitaryConfig make_default_military_config() noexcept {
         1.91f, // 21 km/h (Supremacy 1914 canónico)
         1, // Radio de observación adyacente (no bombardea)
         0, 0,
-        345600, // 96 h / 4 d en Fábrica Nv 1 (2d F2, 1d8h F3, 1d F4)
+        172800, // 48 h / 2 d en Fábrica Nv 1 (mitad del canónico)
         0, 0,
         {0, 0, 12, 4, 2, 0, 6, 40},
         {0, 0, 0, 0, 0, 0, 1, 1}

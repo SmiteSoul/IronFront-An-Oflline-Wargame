@@ -579,10 +579,13 @@ std::array<std::int64_t, economy::kResourceCount> ProvinceManager::calculate_rep
     }
     const std::uint8_t eff_lvl = std::max<std::uint8_t>(1U, slot.level);
     auto base = calculate_build_cost(slot.type, eff_lvl);
-    const std::int64_t factor =
-        (static_cast<std::int64_t>(missing) * static_cast<std::int64_t>(config_.repair_cost_scale_pct)) / 100LL;
+    // Coste proporcional al daño x escala (25%): reparar al 100% de daño = 25% del precio base,
+    // sin suelo del 10% que encarecía las reparaciones menores.
     for (std::size_t r = 0; r < economy::kResourceCount; ++r) {
-        base[r] = (base[r] * std::max<std::int64_t>(10, factor)) / 100LL;
+        std::int64_t v = (base[r] * static_cast<std::int64_t>(missing) *
+                          static_cast<std::int64_t>(config_.repair_cost_scale_pct)) / 10000LL;
+        if (base[r] > 0 && v == 0) v = 1;
+        base[r] = v;
     }
     return base;
 }
@@ -946,6 +949,7 @@ core::Error ProvinceManager::repair_building(
         return fail(core::ErrorCode::BudgetExceeded, "Recursos insuficientes para reparar.");
     }
 
+    // Tiempos de obra ya reducidos a la mitad => reparación de fortaleza al 50% del tiempo original.
     const std::int64_t base_dur = calculate_build_duration_seconds(sl.type, sl.level, province_id);
     const std::int64_t dur = std::max<std::int64_t>(
         600, (base_dur * static_cast<std::int64_t>(100 - sl.integrity_pct)) / 180LL);
@@ -2012,6 +2016,11 @@ void ProvinceManager::run_morale_cycle_now(simulation::WorldTime now) noexcept {
         ps.morale_factors = evaluate_target_morale(static_cast<std::uint16_t>(pid));
         ps.target_morale = ps.morale_factors.clamped_target;
 
+        // Día de moral baja: cuenta si la provincia entró al ciclo por debajo del umbral
+        // de revuelta, aunque el paso diario (ahora 30/día) la saque del umbral ese mismo día.
+        // El riesgo de revuelta se evalúa con la moral de entrada (la que acumuló el malestar).
+        const std::int32_t morale_at_cycle_start = ps.morale;
+        const bool low_at_cycle_start = morale_at_cycle_start < config_.revolt_morale_threshold;
         if (!hourly_already_applied) {
             const std::int32_t prev = ps.morale;
             const std::int32_t diff = ps.target_morale - ps.morale;
@@ -2020,9 +2029,19 @@ void ProvinceManager::run_morale_cycle_now(simulation::WorldTime now) noexcept {
             ps.morale_delta = ps.morale - prev;
         }
 
-        if (ps.morale < config_.revolt_morale_threshold) {
+        if (low_at_cycle_start || ps.morale < config_.revolt_morale_threshold) {
             ++ps.low_morale_days;
-            trigger_revolt_if_needed(ps, now);
+            if (low_at_cycle_start && ps.morale >= config_.revolt_morale_threshold) {
+                const std::int32_t recovered_morale = ps.morale;
+                const std::uint64_t revolts_before = diagnostics_.revolts_triggered;
+                ps.morale = morale_at_cycle_start;
+                trigger_revolt_if_needed(ps, now);
+                if (diagnostics_.revolts_triggered == revolts_before) {
+                    ps.morale = recovered_morale;
+                }
+            } else {
+                trigger_revolt_if_needed(ps, now);
+            }
         } else {
             ps.low_morale_days = 0;
             ps.revolt_risk_pct = 0;
@@ -2125,7 +2144,8 @@ void ProvinceManager::on_province_captured(
     ps.morale = clamp_i32(
         (new_owner == ps.core_nation_id) ? config_.initial_core_morale - 15 : config_.initial_occupied_morale,
         15, 90);
-    ps.recent_occupation_days = (new_owner == ps.core_nation_id) ? 1 : 4;
+    // Shock de ocupación reducido ~50% (4 -> 2 días => -16 -> -8 moral) para frenar bola de nieve.
+    ps.recent_occupation_days = (new_owner == ps.core_nation_id) ? 1 : 2;
     ps.low_morale_days = 0;
 
     // Si cayó la capital nacional del anterior dueño: conmoción general, saqueo parcial y reubicación.

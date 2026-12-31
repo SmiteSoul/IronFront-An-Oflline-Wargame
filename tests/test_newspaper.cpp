@@ -333,11 +333,19 @@ void trigger_rich_campaign_events(TestContext& ctx, NewspaperSandbox& sb) {
         }
     }
 
+    // Con recuperación horaria de moral (paso 30/día), pinchar una vez al día ya no basta
+    // para sostener la moral bajo el umbral: se repina cada hora (supresión sostenida).
     for (int d = 0; d < 10; ++d) {
-        if (sb.pm.diagnostics().revolts_triggered == 0U && revolt_pid != world::kNoProvince) {
-            CHECK(ctx, sb.pm.set_province_morale_for_test(revolt_pid, 10));
+        for (int h = 0; h < 24; ++h) {
+            if (sb.pm.diagnostics().revolts_triggered == 0U && revolt_pid != world::kNoProvince) {
+                if (h == 0) {
+                    CHECK(ctx, sb.pm.set_province_morale_for_test(revolt_pid, 10));
+                } else {
+                    (void)sb.pm.set_province_morale_for_test(revolt_pid, 10);
+                }
+            }
+            sb.sim.advance_by_seconds(simulation::kSecondsPerHour);
         }
-        sb.sim.advance_by_seconds(simulation::kSecondsPerDay);
     }
     (void)sb.news.compile_daily_edition(sb.sim.current_time());
 }

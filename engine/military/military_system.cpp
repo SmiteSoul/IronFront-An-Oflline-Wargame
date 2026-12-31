@@ -1573,7 +1573,7 @@ ArmyStrengthBreakdown MilitarySystem::evaluate_army_strength(
         v = (v * (100 + combined_pct)) / 100;
         v = (v * terrain_pct) / 100;
         if (army->isolated) {
-            v = (v * 82) / 100;
+            v = (v * config_.isolated_combat_power_pct) / 100;
         }
         // Modificadores por postura de combate (Ofensiva / Defensiva / Pasiva).
         if (army->posture == CombatPosture::Offensive) {
@@ -1878,7 +1878,7 @@ ArmyStrengthBreakdown MilitarySystem::evaluate_ranged_bombard_strength(
         v = (v * morale_pct) / 100;
         v = (v * supply_factor) / 100;
         if (army->isolated) {
-            v = (v * 82) / 100;
+            v = (v * config_.isolated_combat_power_pct) / 100;
         }
         if (army->posture == CombatPosture::Offensive) {
             v = (v * (100 + config_.posture_offensive_atk_pct)) / 100;
@@ -8941,34 +8941,9 @@ void MilitarySystem::update_supply_range_flags() noexcept {
             a.in_supply_range = false;
             continue;
         }
-        // BFS acotado a land_resupply_max_hops buscando enlace hacia provincia propia con capital/puerto/ferrocarril.
-        std::vector<std::int16_t> dist(n, -1);
-        std::queue<std::uint16_t> q;
-        dist[a.location_province] = 0;
-        q.push(a.location_province);
-        bool supplied = false;
-        while (!q.empty()) {
-            const std::uint16_t u = q.front();
-            q.pop();
-            const world::Province& p = world_->provinces[u];
-            const bool is_cap = (a.owner_nation < world_->nations.size()) &&
-                (u == world_->nations[a.owner_nation].anchor_province_id);
-            if (p.nation_id == a.owner_nation &&
-                (is_cap || p.is_coastal || (u < infra_.size() && infra_[u].has_railroad))) {
-                supplied = true;
-                break;
-            }
-            if (dist[u] >= config_.land_resupply_max_hops) continue;
-            for (const world::ProvinceNeighbor& nb : p.neighbors) {
-                const std::uint16_t v = nb.province_id;
-                if (v < n && dist[v] == -1 && can_nation_transit(a.owner_nation, world_->provinces[v].nation_id) &&
-                    !are_nations_hostile(a.owner_nation, world_->provinces[v].nation_id)) {
-                    dist[v] = static_cast<std::int16_t>(dist[u] + 1);
-                    q.push(v);
-                }
-            }
-        }
-        a.in_supply_range = supplied;
+        // Rodeo real: el suministro terrestre exige ruta continua hasta la capital
+        // (o puerto propio enlazado por mar), no basta cualquier costa/riel a 6 saltos.
+        a.in_supply_range = has_capital_supply_route(a.location_province, a.owner_nation);
     }
 }
 
@@ -9038,8 +9013,10 @@ void MilitarySystem::run_air_ops_tick_now(simulation::WorldTime now) noexcept {
     }
     run_auto_artillery_fire(now);
 
-    // Recuperación horaria proporcional de moral y organización para tropas abastecidas.
-    if (config_.morale_recovery_per_day > 0 || config_.org_recovery_per_day > 0) {
+    // Recuperación horaria de moral, organización y salud (curación) para tropas abastecidas.
+    // La tasa diaria se reparte en 24 ticks: cadencia estrictamente horaria, sin salto diario.
+    if (config_.morale_recovery_per_day > 0 || config_.org_recovery_per_day > 0 ||
+        config_.hp_recovery_pct_per_day > 0) {
         hourly_morale_rem_ += std::max<std::int32_t>(0, config_.morale_recovery_per_day);
         hourly_org_rem_ += std::max<std::int32_t>(0, config_.org_recovery_per_day);
         const std::int32_t m_step = hourly_morale_rem_ / 24;
@@ -9048,31 +9025,49 @@ void MilitarySystem::run_air_ops_tick_now(simulation::WorldTime now) noexcept {
         hourly_org_rem_ %= 24;
         ++hourly_morale_ticks_in_cycle_;
 
-        if (m_step > 0 || o_step > 0) {
-            for (Army& a : armies_) {
-                if (!a.is_alive() || a.active_battle_id != kInvalidMilitaryId || a.isolated || a.forced_march) continue;
-                const bool is_embarked_at_sea =
-                    (a.domain == UnitDomain::Naval) &&
-                    (a.location_province == world::kNoProvince || a.has_naval_hold_pos ||
-                     a.is_carrying_troops() || a.is_auto_transport);
-                if (is_embarked_at_sea) continue;
+        for (Army& a : armies_) {
+            if (!a.is_alive() || a.active_battle_id != kInvalidMilitaryId || a.isolated || a.forced_march) continue;
+            const bool is_embarked_at_sea =
+                (a.domain == UnitDomain::Naval) &&
+                (a.location_province == world::kNoProvince || a.has_naval_hold_pos ||
+                 a.is_carrying_troops() || a.is_auto_transport);
+            if (is_embarked_at_sea) continue;
 
-                const economy::NationalEconomy* ne = econ_->nation_economy(a.owner_nation);
-                if (ne == nullptr) continue;
-                bool has_shortage = false;
-                for (std::size_t r = 0; r < economy::kResourceCount; ++r) {
-                    if (ne->military_upkeep[r] > 0 && ne->resources[r].stock <= 0) {
-                        has_shortage = true;
-                        break;
-                    }
+            const economy::NationalEconomy* ne = econ_->nation_economy(a.owner_nation);
+            if (ne == nullptr) continue;
+            bool has_shortage = false;
+            for (std::size_t r = 0; r < economy::kResourceCount; ++r) {
+                if (ne->military_upkeep[r] > 0 && ne->resources[r].stock <= 0) {
+                    has_shortage = true;
+                    break;
                 }
-                if (has_shortage) continue;
+            }
+            if (has_shortage) continue;
 
-                if (m_step > 0 || o_step > 0) {
-                    const std::int32_t gen_morale = army_general_skill_pct(a, GeneralSkillType::MoraleRecoveryPct);
-                    const std::int32_t extra_m = (m_step > 0 && gen_morale >= 15) ? 1 : 0;
-                    if (m_step > 0) a.morale = clamp_i32(a.morale + m_step + extra_m, 0, 100);
-                    if (o_step > 0) a.organization = clamp_i32(a.organization + o_step, 0, 100);
+            if (m_step > 0 || o_step > 0) {
+                const std::int32_t gen_morale = army_general_skill_pct(a, GeneralSkillType::MoraleRecoveryPct);
+                const std::int32_t extra_m = (m_step > 0 && gen_morale >= 15) ? 1 : 0;
+                if (m_step > 0) a.morale = clamp_i32(a.morale + m_step + extra_m, 0, 100);
+                if (o_step > 0) a.organization = clamp_i32(a.organization + o_step, 0, 100);
+            }
+
+            // Curación horaria de HP proporcional al slider de Refuerzos y a la eficiencia de suministro.
+            const std::int32_t reinf_pct = ne->ic.reinforcement_rate_pct;
+            if (reinf_pct > 0 && config_.hp_recovery_pct_per_day > 0 && ne->ic.supply_efficiency_pct >= 70) {
+                for (UnitGroup& g : a.units) {
+                    if (g.quantity <= 0) continue;
+                    const std::int32_t cap_hp = g.quantity * unit_def(config_, g.type).max_hp;
+                    if (g.hp_total >= cap_hp) {
+                        g.hp_recovery_rem = 0;
+                        continue;
+                    }
+                    const std::int64_t daily_num = static_cast<std::int64_t>(cap_hp) *
+                        config_.hp_recovery_pct_per_day * reinf_pct; // /10000 = HP/día
+                    g.hp_recovery_rem = clamp_i32(
+                        g.hp_recovery_rem + static_cast<std::int32_t>((daily_num + 12LL) / 24LL), 0, 100000);
+                    const std::int32_t heal = g.hp_recovery_rem / 10000;
+                    g.hp_recovery_rem %= 10000;
+                    if (heal > 0) g.hp_total = std::min<std::int32_t>(cap_hp, g.hp_total + heal);
                 }
             }
         }
@@ -9152,26 +9147,19 @@ void MilitarySystem::handle_upkeep_cycle(
                 if (a.state == OperationalState::LowSupply && sup_eff >= 70) {
                     a.state = OperationalState::Active;
                 }
-                if (a.active_battle_id == kInvalidMilitaryId && !a.isolated && !is_embarked_at_sea) {
+                // Rodeo real: sin ruta a la capital la unidad no se recupera y pierde moral/suministro.
+                if (a.isolated) {
+                    a.supply_pct = clamp_i32(a.supply_pct - config_.isolated_daily_supply_penalty, 0, 100);
+                    a.morale = clamp_i32(a.morale - config_.isolated_daily_morale_penalty, 0, 100);
+                } else if (a.active_battle_id == kInvalidMilitaryId && !is_embarked_at_sea) {
+                    // Moral, organización y curación de HP se aplican ahora cada hora
+                    // (run_air_ops_tick_now); aquí solo se conserva el fallback si no hubo ticks.
                     if (!hourly_recovery_applied) {
                         a.morale = clamp_i32(a.morale + config_.morale_recovery_per_day, 0, 100);
                         a.organization = clamp_i32(a.organization + config_.org_recovery_per_day, 0, 100);
                     }
                     if (a.state == OperationalState::OutOfCombat) {
                         a.state = OperationalState::Active;
-                    }
-                    // Refuerzos reales proporcionales al slider de Refuerzos de CI (sin crear HP gratis si 0%).
-                    const std::int32_t reinf_pct = ne->ic.reinforcement_rate_pct;
-                    if (reinf_pct > 0 && sup_eff >= 70) {
-                        for (UnitGroup& g : a.units) {
-                            if (g.quantity <= 0) continue;
-                            const std::int32_t cap_hp = g.quantity * unit_def(config_, g.type).max_hp;
-                            if (g.hp_total < cap_hp) {
-                                const std::int32_t heal = std::max<std::int32_t>(
-                                    1, (cap_hp * 5 * reinf_pct) / 10000);
-                                g.hp_total = std::min<std::int32_t>(cap_hp, g.hp_total + heal);
-                            }
-                        }
                     }
                 }
             }
@@ -9233,27 +9221,78 @@ std::vector<std::uint32_t> MilitarySystem::armies_of_nation(std::uint8_t nation_
     return out;
 }
 
-bool MilitarySystem::is_province_isolated(std::uint16_t province_id, std::uint8_t nation_id) const noexcept {
-    if (world_ == nullptr || province_id >= world_->provinces.size()) {
-        return true;
+bool MilitarySystem::has_capital_supply_route(std::uint16_t province_id, std::uint8_t nation_id) const noexcept {
+    if (world_ == nullptr || nation_id >= world_->nations.size() ||
+        province_id >= world_->provinces.size()) {
+        return false;
     }
-    const world::Province& p = world_->provinces[province_id];
-    if (p.nation_id == nation_id) {
-        for (const world::ProvinceNeighbor& nb : p.neighbors) {
-            if (nb.province_id < world_->provinces.size() &&
-                world_->provinces[nb.province_id].nation_id == nation_id) {
-                return false;
+    const std::size_t n = world_->provinces.size();
+    const std::uint16_t cap = world_->nations[nation_id].anchor_province_id;
+    const bool cap_held = cap < n && world_->provinces[cap].nation_id == nation_id;
+
+    auto traversable = [&](std::uint16_t pid) noexcept -> bool {
+        if (pid >= n) return false;
+        return can_nation_transit(nation_id, world_->provinces[pid].nation_id) &&
+               !are_nations_hostile(nation_id, world_->provinces[pid].nation_id);
+    };
+
+    // Puertos navegables transitables para enlaces marítimos entre costas (islas y colonias).
+    std::vector<std::uint16_t> sea_ports;
+    if (naval_graph_.primary_port_for_province(province_id) != kInvalidNavalNode ||
+        world_->provinces[province_id].is_coastal) {
+        for (std::uint16_t pid = 0; pid < n; ++pid) {
+            if (world_->provinces[pid].is_coastal &&
+                naval_graph_.primary_port_for_province(pid) != kInvalidNavalNode &&
+                traversable(pid)) {
+                sea_ports.push_back(pid);
             }
         }
-        return !p.is_coastal; // Una isla o enclave costero conserva enlace marítimo básico
     }
-    for (const world::ProvinceNeighbor& nb : p.neighbors) {
-        if (nb.province_id < world_->provinces.size() &&
-            world_->provinces[nb.province_id].nation_id == nation_id) {
-            return false;
+
+    // La provincia de origen puede estar en territorio hostil (incursión), pero debe poder
+    // alcanzar una provincia propia/transitable adyacente o un puerto propio por mar.
+    if (!traversable(province_id) && sea_ports.empty()) {
+        return false;
+    }
+
+    std::vector<std::uint8_t> visited(n, 0U);
+    std::queue<std::uint16_t> q;
+    visited[province_id] = 1U;
+    q.push(province_id);
+    while (!q.empty()) {
+        const std::uint16_t u = q.front();
+        q.pop();
+        const world::Province& pu = world_->provinces[u];
+        const bool own = pu.nation_id == nation_id;
+        if (own && (cap_held ? (u == cap) : true)) {
+            return true; // Ruta terrestre/marítima efectiva hasta el gobierno legítimo
+        }
+        if (u != province_id && !traversable(u)) {
+            continue;
+        }
+        for (const world::ProvinceNeighbor& nb : pu.neighbors) {
+            const std::uint16_t v = nb.province_id;
+            if (v < n && visited[v] == 0U && traversable(v)) {
+                visited[v] = 1U;
+                q.push(v);
+            }
+        }
+        if (pu.is_coastal && naval_graph_.primary_port_for_province(u) != kInvalidNavalNode) {
+            for (const std::uint16_t vp : sea_ports) {
+                if (visited[vp] == 0U) {
+                    visited[vp] = 1U;
+                    q.push(vp);
+                }
+            }
         }
     }
-    return true;
+    return false;
+}
+
+bool MilitarySystem::is_province_isolated(std::uint16_t province_id, std::uint8_t nation_id) const noexcept {
+    // Rodeo real: un solo vecino amigo NO basta si ese vecino está a su vez cercado.
+    // Se exige conectividad continua por tierra o mar hasta la capital (o resto del país).
+    return !has_capital_supply_route(province_id, nation_id);
 }
 
 void MilitarySystem::record_battle_report(const BattleReport& report) noexcept {

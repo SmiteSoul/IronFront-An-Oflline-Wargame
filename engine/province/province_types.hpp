@@ -154,7 +154,7 @@ struct BuildingSpec {
     // Coste de nivel 1 y multiplicador por niveles siguientes (+50% lineal: 100%, 150%, 200%...)
     std::array<std::int64_t, economy::kResourceCount> base_cost = {};
     std::array<std::int64_t, economy::kResourceCount> upkeep_per_level = {};
-    std::int64_t base_build_seconds = 28800; // 8h base
+    std::int64_t base_build_seconds = 14400; // 4h base (mitad del valor anterior)
 
     // Efectos configurables por nivel
     std::int32_t infantry_speed_bonus_pct_per_level = 0; // Reducción (%) tiempo reclutamiento inf/cab
@@ -305,22 +305,22 @@ struct ProvinceEventRecord {
 struct ProvinceConfig {
     std::int64_t morale_cycle_seconds = simulation::kSecondsPerDay;
     std::int32_t initial_core_morale = 85;
-    std::int32_t initial_occupied_morale = 52;
+    std::int32_t initial_occupied_morale = 66; // Shock de ocupación reducido ~50% (brecha a 80: 28 -> 14)
     std::int32_t revolt_morale_threshold = 33; // <33% abre riesgo de revuelta (estilo Supremacy 1914)
     std::int32_t revolt_min_consecutive_days = 2;
     std::int32_t capital_distance_penalty_per_hop = 4; // -4 moral por salto terrestre/naval
     std::int32_t capital_distance_max_penalty = 28;
-    std::int32_t disconnected_capital_penalty = 24;
+    std::int32_t disconnected_capital_penalty = 24; // Rodeo total sin ruta a capital sigue castigando con fuerza
     std::int32_t railroad_distance_mitigation_pct = 50; // Ferrocarril reduce a la mitad la distancia efectiva
-    std::int32_t capital_fall_morale_shock = 18;
+    std::int32_t capital_fall_morale_shock = 9; // Reducido 50% para frenar bola de nieve en conquistas en cadena
     std::int32_t capital_fall_stock_plunder_pct = 30;
-    std::int32_t max_morale_step_per_day = 15;
+    std::int32_t max_morale_step_per_day = 30; // Recuperación provincial en 2-3 días en vez de 4-6
     bool enable_hourly_morale = true;
     std::int64_t hourly_morale_interval_seconds = simulation::kSecondsPerHour;
     std::int32_t cancel_refund_pct = 75;
     std::int32_t demolish_refund_pct = 40;
     std::int32_t demolish_min_morale = 25;
-    std::int32_t repair_cost_scale_pct = 55; // Coste de reparar al 100% respecto al coste base
+    std::int32_t repair_cost_scale_pct = 25; // Coste de reparar al 100% = 25% del precio base
     bool enforce_unit_chronology_and_buildings = true;
     bool auto_suspend_on_shortage = true;
     bool auto_reactivate_when_affordable = true;
@@ -371,7 +371,7 @@ inline const BuildingSpec& building_spec(BuildingType t) noexcept {
             0,
             {10, 0, 20, 10, 0, 0, 0, 75},
             {0, 0, 0, 0, 0, 0, 0, 2},
-            60, // 1 min (Supremacy 1914 canónico)
+            30, // 30 s (mitad del tiempo canónico)
             0, 0, 0, 5, 0, 2, 0, 0,
             "Habilita el reclutamiento base de infantería (32 h simple / 16 h doble; moral escalada)."
         },
@@ -385,7 +385,7 @@ inline const BuildingSpec& building_spec(BuildingType t) noexcept {
             0,
             {14, 4, 28, 16, 0, 0, 0, 110},
             {2, 0, 0, 0, 0, 0, 0, 1}, // Mantenimiento reducido en Grano + Dinero
-            86400, // 24 h / 1 d por nivel (Supremacy 1914 canónico)
+            43200, // 12 h / 0.5 d por nivel (mitad del canónico)
             50, 0, 0, 0, 0, 1, 0, 0,
             "Acelera el reclutamiento de infantería y caballería (+50 % Nv 1 / +150 % Nv 2); consume 2 Grano."
         },
@@ -399,7 +399,7 @@ inline const BuildingSpec& building_spec(BuildingType t) noexcept {
             0,
             {0, 0, 22, 34, 18, 0, 6, 160},
             {0, 0, 0, 0, 0, 0, 0, 0}, // Sin coste de mantenimiento por nivel (Supremacy 1914)
-            172800, // 48 h / 2 d por nivel (Supremacy 1914 canónico)
+            86400, // 24 h / 1 d por nivel (mitad del canónico)
             0, 20, 16, 8, 0, 2, 0, 0,
             "Sin mantenimiento. Aumenta prod. (+20 %/nv), desbloquea artillería, blindados, buques y acelera hasta 4x."
         },
@@ -413,7 +413,7 @@ inline const BuildingSpec& building_spec(BuildingType t) noexcept {
             0,
             {0, 0, 14, 28, 0, 0, 0, 130},
             {0, 0, 0, 0, 0, 0, 0, 3},
-            86400, // 24 h / 1 d por nivel (Supremacy 1914 canónico)
+            43200, // 12 h / 0.5 d por nivel (mitad del canónico)
             0, 0, 0, 0, 67, 4, 3, 2,
             "Reduce daño en combate (67/80/86/89/91 % según nv), eleva moral y oculta guarnición (Nv 2+)."
         },
@@ -427,7 +427,7 @@ inline const BuildingSpec& building_spec(BuildingType t) noexcept {
             0,
             {0, 0, 18, 24, 16, 0, 0, 120},
             {0, 0, 0, 0, 0, 0, 0, 0}, // Upkeep ya lo aplica MilitarySystem::nation_upkeep
-            259200, // 72 h / 3 d (Supremacy 1914 canónico)
+            129600, // 36 h / 1.5 d (mitad del canónico)
             0, 0, 33, 0, 0, 4, 2, 0,
             "Tránsito ferroviario (250 % vel., mitiga terreno), +33 % prod. y menos lejanía (2 Carbón/día)."
         },
@@ -441,7 +441,7 @@ inline const BuildingSpec& building_spec(BuildingType t) noexcept {
             0,
             {0, 0, 24, 16, 6, 0, 0, 100},
             {0, 0, 0, 0, 0, 0, 0, 2},
-            259200, // 72 h / 3 d (Supremacy 1914 canónico)
+            129600, // 36 h / 1.5 d (mitad del canónico)
             0, 0, 0, 20, 0, 4, 2, 0,
             "Obligatorio para buques; -50 % tiempos anfibios, +20 % salida portuaria y +20 % fiscal."
         },
@@ -455,7 +455,7 @@ inline const BuildingSpec& building_spec(BuildingType t) noexcept {
             0,
             {0, 0, 26, 20, 8, 12, 4, 180},
             {0, 0, 0, 0, 0, 2, 1, 5}, // Petróleo + Gas + Dinero
-            86400, // 24 h / 1 d (Supremacy 1914 canónico)
+            43200, // 12 h (mitad del canónico)
             0, 0, 0, 0, 0, 1, 0, 0,
             "Desbloqueado desde el Día 8. Requisito para cazas (Día 10+) y bombarderos (Día 16+)."
         }

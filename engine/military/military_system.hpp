@@ -519,8 +519,13 @@ public:
     const MilitaryDiagnostics& diagnostics() const noexcept { return diagnostics_; }
     std::uint64_t compute_checksum() const noexcept;
 
-    /// Comprueba si la provincia carece de provincias amigas adyacentes (aislamiento).
+    /// Comprueba si la provincia está rodeada: sin ruta terrestre/marítima continua
+    /// hasta la capital (o a una posición propia si la capital cayó) a través de
+    /// territorio transitable. Un vecino amigo aislado NO basta para evitar el rodeo.
     bool is_province_isolated(std::uint16_t province_id, std::uint8_t nation_id) const noexcept;
+
+    /// BFS de conectividad real a la capital (terrestre + enlaces marítimos entre costas propias).
+    bool has_capital_supply_route(std::uint16_t province_id, std::uint8_t nation_id) const noexcept;
 
     /// Recalcula el mantenimiento militar por nación y lo sincroniza con EconomySystem.
     void sync_all_nation_upkeep() noexcept;
