@@ -413,7 +413,7 @@ struct MilitaryConfig {
     std::int32_t balloon_spotter_bonus_pct = 12;
 
     // Combate por contacto en carretera y mecánica de artillería (Supremacy 1914)
-    float road_contact_radius_px = 14.0f;
+    float road_contact_radius_px = 4.0f; // contacto medido (~4 px), sin burbuja de intercepcion de ~200 km
     float merge_max_distance_px = 10.0f; // Fusión estricta solo si las fuerzas están muy cerca
     float artillery_range_px = 0.0f;     // <=0: calibrado según distancia media entre provincias
     float railroad_gun_range_px = 0.0f;  // <=0: 2.1x artillería estándar
