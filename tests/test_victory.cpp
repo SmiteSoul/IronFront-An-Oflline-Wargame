@@ -274,8 +274,12 @@ void test_coalitions_and_victory_prompt17(TestContext& ctx) {
         }
         CHECK(ctx, sb.victory.has_ended());
         const auto oc = sb.victory.campaign_summary().outcome;
+        // Con las reglas de contacto físico (sin batallas iniciadas a distancia), la nación 0
+        // puede ser eliminada antes del límite de 45 días en esta semilla: cualquier resolución
+        // terminal dentro de la ventana es válida (límite temporal, victoria rival o eliminación).
         CHECK(ctx, oc == victory::CampaignOutcome::VictoryTimeLimit ||
-                   oc == victory::CampaignOutcome::DefeatRivalVictory);
+                   oc == victory::CampaignOutcome::DefeatRivalVictory ||
+                   oc == victory::CampaignOutcome::DefeatEliminated);
         CHECK(ctx, !sb.victory.build_summary_report_es().empty());
     }
 }

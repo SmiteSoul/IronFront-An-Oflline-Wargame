@@ -2111,6 +2111,127 @@ void test_nation_elimination_spoils_and_systems(TestContext& ctx) {
     }
 }
 
+void test_military_no_long_range_join_battle(TestContext& ctx) {
+    // Regresión (captura "Marrakech"): un tercer ejército que llega al centro de una provincia
+    // NO debe iniciar batalla contra el defensor de una escaramuza en carretera si físicamente
+    // está a más del radio de contacto (18px con tolerancia), aunque el punto de la batalla en
+    // curso esté cerca del centro. La unión debe exigir distancia ejército-ejército real.
+    SyntheticMaritimeWorld sw;
+    sw.init_base(300, 180);
+    {
+        world::Nation n2 = {};
+        n2.id = 2;
+        n2.name = "Armada Este";
+        sw.world.nations.push_back(n2);
+    }
+    const std::uint16_t q_west = sw.add_land_rect(20, 60, 80, 120, 1, "Oeste", false);   // centro (50,90)
+    const std::uint16_t p_mid = sw.add_land_rect(95, 60, 125, 120, 0, "Centro", false);   // centro (110,90)
+    const std::uint16_t r_east = sw.add_land_rect(125, 60, 155, 120, 2, "Este", false);   // centro (140,90)
+    sw.add_land_neighbor(q_west, p_mid);
+    sw.add_land_neighbor(p_mid, r_east);
+    sw.finish();
+
+    const float pcx = sw.world.provinces[p_mid].center_x;
+    const float pcy = sw.world.provinces[p_mid].center_y;
+
+    auto advance_until = [&](auto&& pred, std::int64_t max_seconds, std::int64_t step_seconds) {
+        std::int64_t spent = 0;
+        while (spent < max_seconds && !pred()) {
+            sw.sim.advance_by_seconds(step_seconds);
+            spent += step_seconds;
+        }
+        return pred();
+    };
+
+    // Defensor D (nación 0) en road_hold a ~22px al este del centro de P (fuera del radio 18px).
+    std::uint32_t def_id = 0;
+    CHECK(ctx, sw.mil.spawn_units_direct(0, p_mid, military::UnitType::Infantry, 45, &def_id).is_ok());
+    CHECK(ctx, sw.mil.issue_move_order(def_id, r_east).is_ok());
+    {
+        const auto* d0 = sw.mil.find_army(def_id);
+        CHECK(ctx, d0 != nullptr);
+        const std::int64_t span = d0->move_eta_time - d0->move_start_time;
+        const float leg = std::hypot(sw.world.provinces[r_east].center_x - pcx,
+                                     sw.world.provinces[r_east].center_y - pcy);
+        const std::int64_t dt = std::max<std::int64_t>(
+            1, static_cast<std::int64_t>(static_cast<double>(span) * (22.0 / std::max(1.0f, leg))));
+        sw.sim.advance_by_seconds(dt);
+        CHECK(ctx, sw.mil.cancel_all_orders(def_id));
+        float dhx = 0.0f, dhy = 0.0f;
+        const auto* d1 = sw.mil.find_army(def_id);
+        CHECK(ctx, d1 != nullptr && d1->has_road_hold_pos);
+        sw.mil.army_world_position(*d1, sw.sim.current_time(), dhx, dhy);
+        const float ddist = std::hypot(dhx - pcx, dhy - pcy);
+        CHECK(ctx, ddist > 19.0f && ddist < 26.0f);
+    }
+
+    // Tercer ejército C (nación 2) pre-posicionado: marcha Q->P cancelada en road_hold a 3px
+    // al oeste del centro de P, listo para un salto corto de llegada en plena escaramuza.
+    std::uint32_t c_id = 0;
+    CHECK(ctx, sw.mil.spawn_units_direct(2, q_west, military::UnitType::Cavalry, 6, &c_id).is_ok());
+    CHECK(ctx, sw.mil.issue_move_order(c_id, p_mid).is_ok());
+    {
+        const auto* c0 = sw.mil.find_army(c_id);
+        CHECK(ctx, c0 != nullptr);
+        const std::int64_t span = c0->move_eta_time - c0->move_start_time;
+        const float leg = std::hypot(pcx - sw.world.provinces[q_west].center_x,
+                                     pcy - sw.world.provinces[q_west].center_y);
+        const std::int64_t dt = std::max<std::int64_t>(
+            1, static_cast<std::int64_t>(static_cast<double>(span) * ((leg - 3.0f) / std::max(1.0f, leg))));
+        sw.sim.advance_by_seconds(dt);
+        CHECK(ctx, sw.mil.cancel_all_orders(c_id));
+        const auto* c1 = sw.mil.find_army(c_id);
+        CHECK(ctx, c1 != nullptr && c1->has_road_hold_pos);
+    }
+
+    // Atacante X (nación 1) en el centro de P con attack-move hacia R: escaramuza con D en la
+    // carretera P->R (punto de batalla a ~15px del centro, defensor a 22px del centro).
+    std::uint32_t x_id = 0;
+    CHECK(ctx, sw.mil.spawn_units_direct(1, p_mid, military::UnitType::Infantry, 45, &x_id).is_ok());
+    CHECK(ctx, sw.mil.issue_attack_move_order(x_id, r_east).is_ok());
+    const bool battle_started = advance_until(
+        [&]() {
+            const auto* d = sw.mil.find_army(def_id);
+            const auto* x = sw.mil.find_army(x_id);
+            return d != nullptr && x != nullptr &&
+                   d->active_battle_id != military::kInvalidMilitaryId &&
+                   x->active_battle_id == d->active_battle_id;
+        },
+        simulation::kSecondsPerDay * 3, 60);
+    CHECK(ctx, battle_started);
+    const auto* d_battle = sw.mil.find_army(def_id);
+    CHECK(ctx, d_battle != nullptr);
+    const std::uint32_t recorded_battle =
+        (d_battle != nullptr) ? d_battle->active_battle_id : military::kInvalidMilitaryId;
+    CHECK(ctx, recorded_battle != military::kInvalidMilitaryId);
+
+    // C salta al centro de P (punto libre) mientras la escaramuza sigue activa (~2.6h < ventana
+    // de ~5h). Su llegada dispara la unión a la batalla de P: el punto de batalla está a ~15px
+    // (dentro del radio de unión de 18px) pero D está a 22px de C.
+    CHECK(ctx, sw.mil.issue_move_order_to_point(c_id, pcx - 1.0f, pcy).is_ok());
+    const bool c_arrived = advance_until(
+        [&]() {
+            const auto* c = sw.mil.find_army(c_id);
+            return c != nullptr && c->move_event_id == simulation::kInvalidEventId;
+        },
+        simulation::kSecondsPerHour * 24, 60);
+    CHECK(ctx, c_arrived);
+    sw.sim.advance_by_seconds(600);
+
+    const auto* c_end = sw.mil.find_army(c_id);
+    const auto* d_end = sw.mil.find_army(def_id);
+    CHECK(ctx, c_end != nullptr && d_end != nullptr);
+    if (c_end != nullptr && d_end != nullptr) {
+        float cx = 0.0f, cy = 0.0f, dx = 0.0f, dy = 0.0f;
+        sw.mil.army_world_position(*c_end, sw.sim.current_time(), cx, cy);
+        sw.mil.army_world_position(*d_end, sw.sim.current_time(), dx, dy);
+        CHECK(ctx, std::hypot(dx - cx, dy - cy) > 18.0f); // Sanidad geométrica del escenario
+        // El defensor lejano NO debe ser arrastrado a una batalla nueva con C:
+        // debe seguir en la escaramuza original contra X.
+        CHECK_EQ(ctx, d_end->active_battle_id, recorded_battle);
+    }
+}
+
 } // namespace engine::tests
 
 
