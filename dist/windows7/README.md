@@ -26,7 +26,15 @@ recita de `docs/building.md` §4.3.
 ## Notas de compatibilidad (Windows 7)
 
 - Ambos binarios están enlazados contra la **API de Windows 7 SP1**
-  (`_WIN32_WINNT=0x0601`, `WINVER=0x0601`) y sin instrucciones SSE2/AVX.
+  (`_WIN32_WINNT=0x0601`, `WINVER=0x0601`), sin instrucciones SSE2/AVX, con
+  **subsystem GUI** y **runtime estático** (`-static -Wl,--subsystem,windows`).
+- **Fixed `GetSystemTimePreciseAsFileTime`**: la libc++ que zig compila
+  internamente referenciaba `GetSystemTimePreciseAsFileTime` (solo Windows 8+)
+  porque zig predefine `_WIN32_WINNT=0x0A00` al compilarla, generando una
+  importación estática que fallaba al iniciar en Windows 7. Se eliminó con el
+  patch `scripts/patch_zig_libcxx_win7.sh`, que fuerza `GetSystemTimeAsFileTime`
+  (disponible desde Windows 7). `strings` sobre los exes ya no muestra
+  `GetSystemTimePreciseAsFileTime` y `scripts/check_pe.py` pasa.
 - **Importante**: zig enlaza el **UCRT dinámico** (`api-ms-win-crt-*.dll`)
   incluso con `-static`. En un Windows 7 **sin** la actualización del
   Universal CRT (**KB2999226**) el exe puede no arrancar. Para máxima
@@ -37,13 +45,19 @@ recita de `docs/building.md` §4.3.
 
 ## Procedencia
 
-- Compiladores: zig 0.17.1 (pip `ziglang`) y SDL2 release-2.30.7 (git clone).
+- Compiladores: **zig 0.17.0 patcheado** (pip `ziglang==0.17.0` +
+  `scripts/patch_zig_libcxx_win7.sh`) y SDL2 release-2.30.7 (git clone).
 - Toolchains: `cmake/toolchain-zig-x86_64-windows.cmake` y
   `cmake/toolchain-zig-x86-windows.cmake`, con el wrapper
   `scripts/zig-cc-wrapper.py` y los wrappers `scripts/zig-ar.sh` /
   `scripts/zig-ranlib.sh`.
+- Verificación: `scripts/check_pe.py <exe> --expect x86|x64`.
 - Comandos de build (para reproducir):
   ```bash
+  # zig 0.17.0 + patch (una vez)
+  pip install --target build/zig-0.17.0 ziglang==0.17.0
+  scripts/patch_zig_libcxx_win7.sh build/zig-0.17.0/ziglang
+
   # SDL2 (una vez, para cada target)
   cmake -S /tmp/SDL-src -B /tmp/sdl-build-x64 \
     -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-zig-x86_64-windows.cmake \
@@ -52,7 +66,9 @@ recita de `docs/building.md` §4.3.
   cmake --build /tmp/sdl-build-x64 -j2
   cmake --install /tmp/sdl-build-x64 --prefix /tmp/sdl-install-x64
 
-  # IronFront (64 bits)
+  # IronFront (64 bits) — usar un ZIG_GLOBAL_CACHE_DIR fresco
+  export ZIG_GLOBAL_CACHE_DIR=/tmp/zigcache_build
+  export ZIG_LOCAL_CACHE_DIR=/tmp/zigcache_build_local
   cmake -S . -B /tmp/if-build-x64 \
     -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-zig-x86_64-windows.cmake \
     -DCMAKE_BUILD_TYPE=Release -DENGINE_BUILD_TESTS=OFF \
@@ -62,4 +78,8 @@ recita de `docs/building.md` §4.3.
   cmake --build /tmp/if-build-x64 --target iron_front -j2
 
   # IronFront (32 bits): igual con toolchain-zig-x86-windows.cmake y SDL2_DIR x86
+
+  # Verificacion
+  python3 scripts/check_pe.py /tmp/if-build-x64/iron_front.exe --expect x64
+  python3 scripts/check_pe.py /tmp/if-build-x86/iron_front.exe --expect x86
   ```

@@ -71,6 +71,14 @@ add_executable(engine_app
 target_link_libraries(engine_app PRIVATE engine_core)
 engine_apply_compiler_options(engine_app)
 
+if(WIN32 AND NOT EMSCRIPTEN)
+    # GUI subsystem + runtime statico: exe autocontenente para Windows 7.
+    target_link_options(engine_app PRIVATE
+        "-static"
+        "-Wl,--subsystem,windows"
+    )
+endif()
+
 if(EMSCRIPTEN)
     # Single-threaded is the default in Emscripten when -pthread is not enabled.
     target_link_options(engine_app PRIVATE
@@ -157,6 +165,12 @@ if(ENGINE_BUILD_SDL_APP)
         if(TARGET SDL2::SDL2main)
             target_link_libraries(iron_front PRIVATE SDL2::SDL2main)
         endif()
+        # GUI subsystem + runtime estatico: exe autocontenente para Windows 7.
+        # -static evita dependencias de runtime; --subsystem,windows marca GUI.
+        target_link_options(iron_front PRIVATE
+            "-static"
+            "-Wl,--subsystem,windows"
+        )
         add_custom_command(TARGET iron_front POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:iron_front>/data"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different

@@ -20,10 +20,22 @@ import os
 import sys
 import tempfile
 
-ZIG = os.environ.get(
-    "ZIG_BIN",
-    os.path.expanduser("~/.local/lib/python3.11/site-packages/ziglang/zig"),
-)
+
+def _default_zig():
+    # Preferir el zig 0.17.0 patcheado para Windows 7 del repo (build/zig-0.17.0).
+    # scripts/zig-cc-wrapper.py -> repo root es ../..
+    repo_zig = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "build", "zig-0.17.0", "ziglang", "zig",
+    )
+    if os.path.isfile(repo_zig):
+        return repo_zig
+    return os.path.expanduser(
+        "~/.local/lib/python3.11/site-packages/ziglang/zig"
+    )
+
+
+ZIG = os.environ.get("ZIG_BIN") or _default_zig()
 
 
 def sanitize_token(tok, target):

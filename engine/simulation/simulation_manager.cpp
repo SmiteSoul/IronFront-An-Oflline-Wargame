@@ -1,8 +1,7 @@
 #include "engine/simulation/simulation_manager.hpp"
 
-#include <chrono>
-
 #include "engine/persistence/binary_codec.hpp"
+#include "engine/platform/platform.hpp"
 
 namespace engine::simulation {
 
@@ -165,9 +164,9 @@ std::uint64_t SimulationManager::process_due_events(
     const std::uint32_t limit = config_.max_events_per_update;
     const bool use_time_budget = (reason == TickReason::RealTime) && (config_.max_update_budget_ms > 0U);
     const std::int64_t budget_us = static_cast<std::int64_t>(config_.max_update_budget_ms) * 1000LL;
-    const auto slice_start = use_time_budget
-        ? std::chrono::steady_clock::now()
-        : std::chrono::steady_clock::time_point{};
+    const std::uint64_t slice_start = use_time_budget
+        ? engine::platform::get_monotonic_time_ns()
+        : 0ULL;
     bool hit_budget = false;
 
     while (!queue_.empty()) {
@@ -180,8 +179,7 @@ std::uint64_t SimulationManager::process_due_events(
             break;
         }
         if (use_time_budget && processed_this_call > 0U && (processed_this_call & 3ULL) == 0ULL) {
-            const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - slice_start).count();
+            const std::uint64_t elapsed_us = (engine::platform::get_monotonic_time_ns() - slice_start) / 1000ULL;
             if (elapsed_us >= budget_us) {
                 hit_budget = true;
                 break;

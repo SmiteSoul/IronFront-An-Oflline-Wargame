@@ -1,13 +1,13 @@
 #include "engine/economy/world_market.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 
 #include "engine/ai/diplomacy_system.hpp"
 #include "engine/logging/logger.hpp"
 #include "engine/persistence/binary_codec.hpp"
+#include "engine/platform/platform.hpp"
 #include "engine/province/province_manager.hpp"
 #include "engine/simulation/simulation_state.hpp"
 #include "engine/world/world_types.hpp"
@@ -3935,7 +3935,7 @@ void WorldMarket::apply_cycle(
     simulation::EventId /*event_id*/,
     std::uint64_t cycle_id,
     simulation::WorldTime world_time) {
-    const auto t0 = std::chrono::steady_clock::now();
+    const std::uint64_t t0 = engine::platform::get_monotonic_time_ns();
 
     invalidate_route_cache();
     step_outmap_economy(world_time);
@@ -3948,9 +3948,8 @@ void WorldMarket::apply_cycle(
     next_cycle_number_ = cycle_id + 1ULL;
     ++diagnostics_.cycles_processed;
 
-    const auto t1 = std::chrono::steady_clock::now();
-    diagnostics_.last_cycle_us = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+    const std::uint64_t t1 = engine::platform::get_monotonic_time_ns();
+    diagnostics_.last_cycle_us = (t1 - t0) / 1000ULL;
     diagnostics_.market_checksum = compute_checksum();
 }
 

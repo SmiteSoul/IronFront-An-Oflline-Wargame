@@ -119,8 +119,19 @@ documentar el porqué en el commit (como se hizo con `victory.coalitions_and_vic
 ### 4.3 Windows con zig (cuando no hay mingw)
 
 ```bash
-pip install --user --break-system-packages ziglang   # probado: 0.17.1
-# binario: ~/.local/lib/python3.11/site-packages/ziglang/zig
+# zig 0.17.0 (la 0.17.1 tambien importa GetSystemTimePreciseAsFileTime; la fix
+# esta en patchear la libc++ bundled, ver abajo). Se instala en un dir del repo
+# para poder patchearlo en orden.
+pip install --target build/zig-0.17.0 ziglang==0.17.0
+# Patch ESTRICTAMENTE OBLIGADO: la libc++ que zig compila internamente referencia
+# GetSystemTimePreciseAsFileTime (solo Windows 8+) porque zig predefine
+# _WIN32_WINNT=0x0A00 al compilarla. Eso crea una importacion estatica y el exe
+# falla al iniciar en Windows 7 ("entry point GetSystemTimePreciseAsFileTime no
+# se encontro en KERNEL32.dll"). Los -D_WIN32_WINNT del proyecto NO afectan la
+# compilacion interna de la libc++ de zig. El patch forza GetSystemTimeAsFileTime
+# (Win7+) en lib/libcxx/src/chrono.cpp.
+scripts/patch_zig_libcxx_win7.sh build/zig-0.17.0/ziglang
+# binario: build/zig-0.17.0/ziglang/zig (el wrapper lo detecta por defecto)
 git clone --depth 1 --branch release-2.30.7 https://github.com/libsdl-org/SDL SDL-src
 ```
 
@@ -132,11 +143,29 @@ git clone --depth 1 --branch release-2.30.7 https://github.com/libsdl-org/SDL SD
   - `-Wl,--undefined=*` / `--undefined=*` (lo pone la interfaz de SDL2main) →
     eliminarlos en argv **y** dentro de los `@rsp`;
   - `-mtune=generic` (lo pone el CMake del proyecto en 32-bit) → mapear a `-mtune=i686`.
+  - El wrapper usa por defecto `build/zig-0.17.0/ziglang/zig` (el zig patcheado); se
+    puede override con el env `ZIG_BIN`.
 - Toolchain files de CMake apuntando a los wrappers (`cc/c++/ar/ranlib`), con
   `CMAKE_SYSTEM_PROCESSOR` `x86_64` / `i686`. Proyecto:
   `-DSDL2_DIR=<sdl>/lib/cmake/SDL2 -DENGINE_BUILD_TESTS=OFF`.
+- **Subsystem GUI + runtime estatico**: los targets `iron_front` / `engine_app` en
+  Windows enlazan con `-static -Wl,--subsystem,windows` (GUI, no consola).
+- **Caché de zig**: si se cambio `lib/libcxx/src/chrono.cpp`, usar un
+  `ZIG_GLOBAL_CACHE_DIR` fresco (o borrar `~/.cache/zig`) para que zig recompile la
+  libc++ patchada; con el caché viejo reutiliza el objeto sin patchear.
 - Salida en `dist/windows7/` (gitignored): `iron_front_win64.exe` (PE32+) e
   `iron_front_win32.exe` (PE32) + `data/*.ifgeo` + `doctrina_iron_front.json`.
+- **Verificacion estatica** (gate obligatorio antes de entregar):
+  ```bash
+  python3 scripts/check_pe.py dist/windows7/iron_front_win32.exe --expect x86
+  python3 scripts/check_pe.py dist/windows7/iron_front_win64.exe --expect x64
+  ```
+  `check_pe.py` falla (RC=1) si machine ≠ 0x14C/0x8664, subsystem ≠ GUI (2), OS
+  version > 6.1, o se importa alguna funcion Win8+ (`GetSystemTimePreciseAsFileTime`,
+  `WaitOnAddress`, `WakeByAddress*`, `SetProcessDpiAwarenessContext`,
+  `GetCurrentPackageId`). Advierte (no falla) si hay UCRT. Tambien se puede verificar
+  que no quede referencia al simbolo: `strings dist/windows7/iron_front_win32.exe |
+  grep GetSystemTimePreciseAsFileTime` debe dar 0.
 - ⚠️ **UCRT**: zig (0.13 y 0.17; targets gnu y msvc) enlaza siempre el UCRT **dinámico**
   (`api-ms-win-crt-*.dll`) aunque se pida `-static` o `/MT` (este último ni se acepta).
   En un Windows 7 pelado sin la actualización del Universal CRT (KB2999226) el exe puede
