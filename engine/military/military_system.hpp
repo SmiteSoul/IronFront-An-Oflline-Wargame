@@ -125,6 +125,10 @@ public:
 
     bool destroy_army(std::uint32_t army_id) noexcept;
 
+    /// Compacta armies_ eliminando los ejércitos Destroyed (basura acumulada
+    /// que no se vaciaba y desbordaba el vector con el tiempo).
+    void compact_destroyed_armies() noexcept;
+
     ArmyStrengthBreakdown evaluate_army_strength(
         std::uint32_t army_id,
         bool is_attacking,
