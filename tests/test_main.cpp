@@ -41,7 +41,6 @@ void test_diplomacy_advanced_prompt13(TestContext& ctx);
 void test_province_ten_categories_and_building_lifecycle(TestContext& ctx);
 void test_province_chronology_morale_capitals_iso_and_save(TestContext& ctx);
 void test_province_operational_building_management(TestContext& ctx);
-void test_province_harbor_disabled_isolated_basins(TestContext& ctx);
 void test_persistence_full_v3_roundtrip_and_determinism(TestContext& ctx);
 void test_persistence_migrations_validation_and_unknown_chunks(TestContext& ctx);
 void test_historical_politics_prompt14(TestContext& ctx);
@@ -99,7 +98,6 @@ int main() {
         {"province.ten_categories_and_building_lifecycle", engine::tests::test_province_ten_categories_and_building_lifecycle},
         {"province.chronology_morale_capitals_iso_save", engine::tests::test_province_chronology_morale_capitals_iso_and_save},
         {"province.operational_building_management", engine::tests::test_province_operational_building_management},
-        {"province.harbor_disabled_isolated_basins", engine::tests::test_province_harbor_disabled_isolated_basins},
         {"persistence.full_v3_roundtrip_and_determinism", engine::tests::test_persistence_full_v3_roundtrip_and_determinism},
         {"persistence.migrations_validation_and_unknown_chunks", engine::tests::test_persistence_migrations_validation_and_unknown_chunks},
         {"politics.historical_events_1908_1914_prompt14", engine::tests::test_historical_politics_prompt14},

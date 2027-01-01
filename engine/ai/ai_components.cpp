@@ -235,10 +235,6 @@ bool nation_can_recruit_unit_at(
         (!pr.is_coastal || ctx.mil->naval_graph().primary_port_for_province(province_id) == military::kInvalidNavalNode)) {
         return false;
     }
-    if (province::is_naval_unit_type(ut) && province::harbor_disabled_for_province(province_id)) {
-        // Provincias con cuenca marítima AISLADA: la IA no reclutará buques.
-        return false;
-    }
     if (ctx.pm != nullptr) {
         const auto& req = province::unit_tech_requirement(ut);
         const std::int32_t current_day = static_cast<std::int32_t>(
@@ -2493,14 +2489,14 @@ bool EconomicAI::select_recruit_target(
     std::int32_t sub_cnt = 0;
     std::int32_t cru_cnt = 0;
     std::int32_t bb_cnt = 0;
-    std::int32_t transport_fleets = 0;
+    // NOTE: no se producen buques Transport. Los transports se generan solos
+    // cuando una unidad terrestre se mueve a una isla (conversión automática
+    // a barco cargado), así que la IA no gasta recursos en mantenimiento de
+    // transports vacíos que nunca usará.
 
     for (const military::Army& a : ctx.mil->armies()) {
         if (!a.is_alive() || a.owner_nation != ctx.nation_id) continue;
         if (a.domain == military::UnitDomain::Naval) {
-            if (a.transport_capacity_total(ctx.mil->config()) > 0) {
-                ++transport_fleets;
-            }
             for (const auto& ug : a.units) {
                 if (ug.type == military::UnitType::Submarine) sub_cnt += ug.quantity;
                 else if (ug.type == military::UnitType::Cruiser) cru_cnt += ug.quantity;
@@ -2535,7 +2531,6 @@ bool EconomicAI::select_recruit_target(
             case military::UnitType::Artillery:          art_cnt += ord.quantity; total_land += ord.quantity; break;
             case military::UnitType::Tank:               tank_cnt += ord.quantity; total_land += ord.quantity; break;
             case military::UnitType::RailroadGun:        rg_cnt += ord.quantity; total_land += ord.quantity; break;
-            case military::UnitType::Transport:          transport_fleets += 1; break;
             case military::UnitType::Submarine:          sub_cnt += ord.quantity; break;
             case military::UnitType::Cruiser:            cru_cnt += ord.quantity; break;
             case military::UnitType::Battleship:         bb_cnt += ord.quantity; break;
@@ -2646,13 +2641,9 @@ bool EconomicAI::select_recruit_target(
 
     const bool infantry_base_ok = (total_land >= 8 && inf_cnt * 100 >= total_land * 58);
 
-    // 1. Cobertura naval escalada con el tamaño del imperio (Transportes + Submarinos + Cruceros + Acorazados)
+    // 1. Cobertura naval escalada con el tamaño del imperio (Submarinos + Cruceros + Acorazados)
+    //    No se producen Transport: se generan solos al mover tropas a islas.
     if (own_coastal_cnt > 0 && !en_st.critical) {
-        const std::int32_t max_transports = std::clamp((has_island_enemy ? 4 : 2) + own_coastal_cnt / 4, 2, 14);
-        if (transport_fleets < max_transports && oil >= 25 && iron >= 30 && (!en_st.low || has_island_enemy) &&
-            try_pick(military::UnitType::Transport)) {
-            return true;
-        }
         // Submarinos (Día 6+, Puerto + Fábrica Nv 1): patrulla costera antiradar / caza de convoyes.
         const std::int32_t sub_cap = std::clamp((has_island_enemy ? 3 : 1) + own_coastal_cnt / 5, 1, 10);
         if ((!en_st.low || oil >= 70) && sub_cnt < sub_cap &&

@@ -30,54 +30,6 @@ constexpr std::size_t kMaxProvinceParcels = 8U;
 constexpr std::size_t kMaxConstructionQueuePerProvince = 6U;
 constexpr std::size_t kMoraleEventLogCapacity = 48U;
 
-/// Provincias costeras en las que la construcción de Puerto (Harbor) está
-/// INHABILITADA, aunque tengan muelle costero (parcela 6) y costa válida.
-///
-/// Estas provincias spawnean barcos en cuencas marítimas AISLADAS, sin ruta
-/// naval (graph de NavalGraph) hacia las masas marítimas principales del
-/// escenario (Báltico, Atlántico, Mediterráneo, Mar Negro, Canal de Suez).
-/// Construir un puerto allí daría una apariencia falsa de capacidad naval:
-/// los barcos queden atrapados en la cuenca cerrada. Por eso se bloquea la
-/// obra desde la validación de ProvinceManager y de MilitarySystem.
-///
-/// Detalle del análisis (ver docs/navegacion_maritima.md, sección
-/// "Provincias con puertos inhabilitados"):
-///   - id 53  Moscovia central (auxiliar)           -> cuenca 6 (mar cerrado)
-///   - id 72  Mesopotamia / Frontera árabe (auxiliar) -> cuenca 31
-///   - id 143 Hiyaz septentrional (auxiliar)        -> cuenca 32
-/// Todas las demás provincias costeras (94 de 97) accede a la cuenca
-/// principal conectada (water_component = 1).
-constexpr std::array<std::uint16_t, 3> kHarborDisabledProvinces = {
-    53U,  // Moscovia central (auxiliar) - cuenca aislada 6 (mar cerrado)
-    72U,  // Mesopotamia / Frontera árabe (auxiliar) - cuenca aislada 31
-    143U, // Hiyaz septentrional (auxiliar) - cuenca aislada 32
-};
-
-/// true si la provincia tiene prohibida la construcción de Puerto.
-/// Ubicada en el header para que ProvinceManager y MilitarySystem la usen
-/// desde los puntos de validación (can_build_in_parcel y order_harbor_construction).
-constexpr bool harbor_disabled_for_province(std::uint16_t province_id) noexcept {
-    for (std::uint16_t pid : kHarborDisabledProvinces) {
-        if (pid == province_id) return true;
-    }
-    return false;
-}
-
-/// true si la unidad es naval (requiere costa/puerto): Transport, Submarine,
-/// Cruiser y Battleship. Se usa junto a harbor_disabled_for_province para
-/// bloquear la producción/aparición de buques en provincias con cuenca aislada.
-constexpr bool is_naval_unit_type(military::UnitType t) noexcept {
-    switch (t) {
-        case military::UnitType::Transport:
-        case military::UnitType::Submarine:
-        case military::UnitType::Cruiser:
-        case military::UnitType::Battleship:
-            return true;
-        default:
-            return false;
-    }
-}
-
 /// Edificios e infraestructuras provinciales construibles (arquitectura ampliable basada en datos).
 enum class BuildingType : std::uint8_t {
     RecruitingOffice = 0, // Oficina de reclutamiento

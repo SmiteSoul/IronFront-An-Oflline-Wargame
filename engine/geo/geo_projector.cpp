@@ -1354,6 +1354,20 @@ core::Error build_real_world_map(
         }
     }
 
+    // Provincias con cuenca marítima AISLADA: se fuerzan como NO costeras.
+    // Su puerto cae en un cuerpo de agua sin ruta hacia las masas marítimas
+    // principales (Báltico, Atlántico, Mediterráneo, Mar Negro, Canal de
+    // Suez), por lo que no pueden ser costeras funcionales: ni construir
+    // puerto ni spawnear buques útiles. Análisis NavalGraph Europa 1908:
+    //   - id 53  Moscovia central (auxiliar)          -> cuenca 6 (mar cerrado)
+    //   - id 72  Mesopotamia / Frontera árabe (aux.)   -> cuenca 31
+    //   - id 143 Hiyaz septentrional (auxiliar)        -> cuenca 32
+    for (world::Province& wp : out_world.provinces) {
+        if (wp.id == 53U || wp.id == 72U || wp.id == 143U) {
+            wp.is_coastal = false;
+        }
+    }
+
     // Llenar informe resumido del WorldMap
     out_world.report.valid = !out_world.provinces.empty();
     out_world.report.province_count = static_cast<int>(out_world.provinces.size());
