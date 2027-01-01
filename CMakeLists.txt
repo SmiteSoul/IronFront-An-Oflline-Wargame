@@ -311,6 +311,71 @@ if(ENGINE_BUILD_TESTS)
     target_link_libraries(economy_bench PRIVATE engine_core)
     engine_apply_compiler_options(economy_bench)
 
+    # Benchmark del motor (simulacion, IA, renderizado). Siempre se compila la
+    # parte headless (simulacion + IA); la seccion de renderizado solo se activa
+    # si se encuentra SDL2 (ENGINE_BENCH_HAS_SDL2), para que el benchmark se
+    # pueda buildear en cualquier config.
+    set(ENGINE_BENCH_SOURCES
+        engine/world/rng_noise.cpp
+        engine/world/world_generator.cpp
+        engine/geo/geo_binary.cpp
+        engine/geo/geo_projector.cpp
+        engine/geo/geo_scale.cpp
+        engine/geo/geo_economy_bridge.cpp
+        engine/geo/scenario_save.cpp
+        engine/simulation/world_clock.cpp
+        engine/simulation/event_queue.cpp
+        engine/simulation/simulation_scheduler.cpp
+        engine/simulation/simulation_manager.cpp
+        engine/localization/localization.cpp
+        engine/economy/economy_system.cpp
+        engine/economy/world_market.cpp
+        engine/military/military_data.cpp
+        engine/military/generals_data.cpp
+        engine/military/naval_graph.cpp
+        engine/military/military_system.cpp
+        engine/ai/doctrine_manager.cpp
+        engine/ai/diplomacy_system.cpp
+        engine/ai/intelligence_system.cpp
+        engine/ai/ai_components.cpp
+        engine/ai/ai_manager.cpp
+        engine/politics/historical_politics_system.cpp
+        engine/victory/coalition_victory_system.cpp
+        engine/newspaper/news_language_es.cpp
+        engine/newspaper/newspaper_system.cpp
+        engine/province/province_manager.cpp
+        engine/province/iso_city_renderer.cpp
+        engine/runtime/feedback_system.cpp
+        tests/engine_bench.cpp
+    )
+    add_executable(engine_bench ${ENGINE_BENCH_SOURCES})
+    target_link_libraries(engine_bench PRIVATE engine_core)
+    engine_apply_compiler_options(engine_bench)
+
+    find_package(SDL2 QUIET)
+    if(SDL2_FOUND)
+        target_sources(engine_bench PRIVATE
+            engine/graphics/camera2d.cpp
+            engine/graphics/resource_manager.cpp
+            engine/graphics/texture_atlas.cpp
+            engine/graphics/pixel_renderer.cpp
+            engine/graphics/test_sprites.cpp
+        )
+        target_compile_definitions(engine_bench PRIVATE ENGINE_BENCH_HAS_SDL2=1)
+        target_link_libraries(engine_bench PRIVATE SDL2::SDL2)
+        if(TARGET SDL2::SDL2main)
+            target_link_libraries(engine_bench PRIVATE SDL2::SDL2main)
+        endif()
+        if(WIN32 AND NOT EMSCRIPTEN)
+            target_link_options(engine_bench PRIVATE
+                "-static"
+                "-Wl,--subsystem,windows"
+            )
+        endif()
+    else()
+        message(STATUS "SDL2 no encontrado: engine_bench compilado sin seccion de renderizado")
+    endif()
+
     enable_testing()
     if(NOT CMAKE_CROSSCOMPILING)
         add_test(NAME engine_tests COMMAND engine_tests)

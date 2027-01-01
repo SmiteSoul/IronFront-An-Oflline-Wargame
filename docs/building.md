@@ -260,3 +260,44 @@ node --max-old-space-size=3072 scripts/build-wasm-realm.mjs
 `old_text` corto o ambiguo puede aplicar en el sitio equivocado (ya corrompió
 `import_binary` una vez). Usar siempre contexto largo y único y revisar `git diff`
 inmediatamente después de editar ese archivo.
+
+### 4.8 Benchmark del motor (`engine_bench`)
+
+Target `engine_bench` (fuente `tests/engine_bench.cpp`): mide **simulación + IA +
+renderizado** para localizar cuellos de botella en low-spec (Win7 x86) y WASM
+(Chromebook). Detalle completo y interpretación en `dist/bench/README.md`.
+
+- **Sección A — Simulación + IA**: avanza día a día (`step_one_day`) con conteo de
+  ejércitos/unidades; agrupa por rangos de 30 días y destaca el **151–160**
+  (acumulación de tropas). `PROMEDIO_MS_POR_DIA` es la métrica de comparación
+  (la PC low-spec ronda los 42 s/día, el Chromebook ~5 s/día, pero eso incluye el
+  bucle completo; la simulación headless es una fracción — compárala entre
+  máquinas y follow su evolución con los días).
+- **Sección B — IA aislada**: evals forzadas por nación. Si son baratas y el día
+  es lento, el cuello de botella es el **tick de simulación** (que escala con
+  unidades), no la IA de evaluación.
+- **Sección C — Renderizado**: throughput de sprites (1000/2000/5000/10000) en
+  ms/frame y FPS, con `TARGET_1000_SPRITES` (1000 sprites a 60 FPS = ≤16.67 ms,
+  objetivo mínimo). Solo se compila si se encuentra SDL2
+  (`ENGINE_BENCH_HAS_SDL2`); la parte headless (A+B) siempre se compila.
+
+Uso (desde `dist/bench/`, lee `data/europa_1908.ifgeo`):
+
+```bash
+engine_bench_win32.exe 180        # 32 bits (PC low-spec Win7)
+engine_bench_win64.exe 180        # 64 bits
+engine_bench_win32.exe 180 --no-render   # sin render (headless)
+```
+
+Build (ver §4.3 para el toolchain zig; SDL2 cruzado como para `iron_front`):
+
+```bash
+cmake -S . -B /tmp/bench-build-x64 \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-zig-x86_64-windows.cmake \
+  -DCMAKE_BUILD_TYPE=Release -DENGINE_BUILD_TESTS=ON -DENGINE_BUILD_SDL_APP=OFF \
+  -DSDL2_DIR=/tmp/sdl-install-x64/lib/cmake/SDL2
+cmake --build /tmp/bench-build-x64 --target engine_bench -j2
+```
+
+Los binarios listos para usar están en `dist/bench/` (trackeados, al igual que
+`dist/windows7/`). Verificarlos con `scripts/check_pe.py`.
