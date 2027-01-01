@@ -163,7 +163,7 @@ std::uint64_t SimulationManager::process_due_events(
     std::uint64_t processed_this_call = 0;
     const std::uint32_t limit = config_.max_events_per_update;
     const bool use_time_budget = (reason == TickReason::RealTime) && (config_.max_update_budget_ms > 0U);
-    const std::int64_t budget_us = static_cast<std::int64_t>(config_.max_update_budget_ms) * 1000LL;
+    const std::uint64_t budget_us = static_cast<std::uint64_t>(config_.max_update_budget_ms) * 1000ULL;
     const std::uint64_t slice_start = use_time_budget
         ? engine::platform::get_monotonic_time_ns()
         : 0ULL;
