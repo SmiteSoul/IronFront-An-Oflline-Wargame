@@ -547,6 +547,10 @@ void MilitarySystem::on_simulation_event(
     if ((event.id & 63ULL) == 0ULL) {
         diagnostics_.military_checksum = compute_checksum();
     }
+
+    // Compactar la basura de ejércitos destruidos: evitamos que armies_ crezca
+    // sin limite con los dias (desborde de la simulacion dia a dia).
+    compact_destroyed_armies();
 }
 
 // ============================================================================
@@ -1506,6 +1510,14 @@ bool MilitarySystem::destroy_army(std::uint32_t army_id) noexcept {
     a->active_battle_id = kInvalidMilitaryId;
     sync_all_nation_upkeep();
     return true;
+}
+
+void MilitarySystem::compact_destroyed_armies() noexcept {
+    if (armies_.empty()) return;
+    armies_.erase(
+        std::remove_if(armies_.begin(), armies_.end(),
+                       [](const Army& a) { return a.state == OperationalState::Destroyed; }),
+        armies_.end());
 }
 
 ArmyStrengthBreakdown MilitarySystem::evaluate_army_strength(
