@@ -9365,10 +9365,14 @@ void run_benchmark(IronFrontApp& app) {
         }
     };
 
-    BenchWorld bw;
-    if (!bw.init(pack)) {
+    // NOTA: BenchWorld mide ~334 KB. En WASM la pila es 512 KB por defecto,
+    // así que se allocationa en heap para no desbordar la pila (memory access
+    // out of bounds al declararlo como variable local).
+    BenchWorld* bw = new BenchWorld();
+    if (!bw->init(pack)) {
         out = "BENCHMARK: inicialización del world fallida.";
         app.benchmark_results = out;
+        delete bw;
         return;
     }
 
@@ -9376,7 +9380,7 @@ void run_benchmark(IronFrontApp& app) {
     char line[256];
     out += "=== BENCHMARK DEL MOTOR IRON FRONT ===\n";
     std::snprintf(line, sizeof(line), "World: %zu naciones, %zu provincias\n",
-                  bw.world.nations.size(), bw.world.provinces.size());
+                  bw->world.nations.size(), bw->world.provinces.size());
     out += line;
 
     // ---- A) Simulación + IA: avance día a día ----
@@ -9386,13 +9390,13 @@ void run_benchmark(IronFrontApp& app) {
     std::uint64_t last_armies = 0, last_qty = 0;
     for (int d = 1; d <= total_days; ++d) {
         const std::uint64_t t0 = platform::get_monotonic_time_ns();
-        const std::uint64_t ev = bw.sim.step_one_day();
+        const std::uint64_t ev = bw->sim.step_one_day();
         const std::uint64_t t1 = platform::get_monotonic_time_ns();
         const double ms = static_cast<double>(t1 - t0) / 1000000.0;
         sum_ms += ms;
         if (ms > max_ms) max_ms = ms;
         total_events += ev;
-        const std::uint64_t fc = bw.count_forces();
+        const std::uint64_t fc = bw->count_forces();
         last_armies = static_cast<std::uint64_t>(fc >> 32);
         last_qty = fc & 0xFFFFFFFFULL;
         if (d % 10 == 0 || d == total_days) {
@@ -9420,11 +9424,11 @@ void run_benchmark(IronFrontApp& app) {
         {"Diplomática",   &ai::AIManager::run_diplomatic_eval_now},
         {"Inteligencia",  &ai::AIManager::run_intel_eval_now},
     };
-    const std::size_t nations = bw.world.nations.size();
+    const std::size_t nations = bw->world.nations.size();
     for (const auto& e : evals) {
         const std::uint64_t t0 = platform::get_monotonic_time_ns();
         for (std::size_t i = 0; i < nations; ++i) {
-            (bw.ai.*(e.fn))(static_cast<std::uint8_t>(i));
+            (bw->ai.*(e.fn))(static_cast<std::uint8_t>(i));
         }
         const std::uint64_t t1 = platform::get_monotonic_time_ns();
         const double ms = static_cast<double>(t1 - t0) / 1000000.0;
@@ -9595,6 +9599,7 @@ void run_benchmark(IronFrontApp& app) {
 
     out += "\nPresiona ESCAPE o CERRAR para volver al menú.";
     app.benchmark_results = out;
+    delete bw;
 }
 
 // Modal que muestra los resultados del benchmark (scroll automático si cabe).
