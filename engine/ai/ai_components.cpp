@@ -3018,6 +3018,86 @@ bool LogisticsAI::validate_naval_crossing(
     return true;
 }
 
+// BFS sobre el grafo de adyacencia de provincias: ruta terrestre más corta
+// desde cualquier provincia de `from_nation` hasta cualquier provincia de
+// `dest_nation`, evitando provincias de naciones en guerra con `mover`
+// (no se puede cruzar un enemigo sin ROP; esa ruta se ataca directamente).
+// Devuelve la ruta (provincias en orden) o false si no hay conexión segura.
+static bool shortest_land_route_avoiding_enemies(
+    const world::WorldMap& world,
+    std::uint8_t from_nation,
+    std::uint8_t dest_nation,
+    std::uint8_t mover,
+    const DiplomaticSystem& diplo,
+    std::vector<std::uint16_t>& out_route) noexcept {
+    out_route.clear();
+    if (world.provinces.empty() || from_nation == dest_nation) return false;
+    const std::size_t n = world.provinces.size();
+
+    // Cola BFS con array plano (evita <queue>).
+    std::vector<std::uint16_t> q;
+    q.reserve(n);
+    std::vector<std::int32_t> prev(n, -1);
+    std::vector<char> visited(n, 0);
+
+    for (std::size_t pid = 0U; pid < n; ++pid) {
+        if (world.provinces[pid].nation_id == from_nation) {
+            q.push_back(static_cast<std::uint16_t>(pid));
+            visited[pid] = 1;
+        }
+    }
+    if (q.empty()) return false;
+
+    for (std::size_t qi = 0U; qi < q.size(); ++qi) {
+        const std::uint16_t cur = q[qi];
+        const std::uint8_t cur_nation = world.provinces[cur].nation_id;
+        if (cur_nation == dest_nation) {
+            for (std::uint16_t p = cur; p != world::kNoProvince;) {
+                out_route.push_back(p);
+                const std::int32_t pr = prev[p];
+                p = (pr >= 0) ? static_cast<std::uint16_t>(pr) : world::kNoProvince;
+            }
+            std::reverse(out_route.begin(), out_route.end());
+            return true;
+        }
+        for (const world::ProvinceNeighbor& nb : world.provinces[cur].neighbors) {
+            if (nb.province_id >= n || visited[nb.province_id]) continue;
+            const std::uint8_t nb_nation = world.provinces[nb.province_id].nation_id;
+            // Bloquear provincias de naciones enemigas del mover (salvo el destino).
+            if (nb_nation != dest_nation && diplo.is_at_war(mover, nb_nation)) continue;
+            visited[nb.province_id] = 1;
+            prev[nb.province_id] = static_cast<std::int32_t>(cur);
+            q.push_back(nb.province_id);
+        }
+    }
+    return false;
+}
+
+// ¿La nación `from_nid` rechazó una propuesta `kind` a `to_nid` en el último
+// `window` segundos de mundo? (Consulta del historial de acuerdos.)
+static bool recently_rejected_agreement(
+    const DiplomaticSystem& diplo,
+    std::uint8_t from_nid,
+    std::uint8_t to_nid,
+    DiplomaticProposalKind kind,
+    simulation::WorldTime window,
+    simulation::WorldTime now) noexcept {
+    const std::size_t hist_cnt = diplo.agreement_history_count();
+    const std::size_t scan = std::min<std::size_t>(hist_cnt, 48U);
+    for (std::size_t hi = 0U; hi < scan; ++hi) {
+        const auto* rec = diplo.recent_agreement(hi);
+        if (rec == nullptr) break;
+        if (rec->kind == kind &&
+            rec->outcome == AgreementOutcome::Rejected &&
+            rec->from_nation == from_nid &&
+            rec->to_nation == to_nid &&
+            (now - rec->resolved_time) < window) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool LogisticsAI::plan_and_execute_amphibious(
     const AIContext& ctx,
     const ThreatReport& threats,
@@ -3485,6 +3565,227 @@ bool LogisticsAI::plan_and_execute_amphibious(
     return did_any_action;
 }
 
+bool LogisticsAI::plan_sea_transit(
+    const AIContext& ctx,
+    const ThreatReport& threats,
+    StrategicPlanner& planner,
+    DecisionEngine& decisions,
+    std::int32_t& out_transit_planned) {
+    if (ctx.world == nullptr || ctx.mil == nullptr || ctx.diplo == nullptr) return false;
+    (void)threats;
+    if (out_transit_planned >= 1) return false;  // Un tránsito por evaluación.
+
+    // Clasifica una nación respecto a mí: true = neutral bloqueante (sin paso).
+    auto is_neutral_blocker = [&](std::uint8_t nid) noexcept -> bool {
+        if (nid == ctx.nation_id) return false;
+        if (ctx.diplo->is_at_war(ctx.nation_id, nid)) return false;
+        const auto& rb = ctx.diplo->relation(ctx.nation_id, nid);
+        if (rb.state == DiplomaticState::Alliance ||
+            rb.state == DiplomaticState::NonAggression ||
+            rb.state == DiplomaticState::RightOfPassage) {
+            return false;
+        }
+        if (ctx.diplo->is_vassal_of(ctx.nation_id, nid) ||
+            ctx.diplo->is_vassal_of(nid, ctx.nation_id)) {
+            return false;
+        }
+        return true;
+    };
+
+    // La ruta terrestre segura más corta hasta `target_pid` cruza algún neutral?
+    // Devuelve el primer bloqueador encontrado (o kNoNation).
+    auto first_blocker_on_route = [&](std::uint16_t target_pid) noexcept -> std::uint8_t {
+        std::vector<std::uint16_t> route;
+        if (!shortest_land_route_avoiding_enemies(
+                *ctx.world, ctx.nation_id, ctx.world->provinces[target_pid].nation_id,
+                ctx.nation_id, *ctx.diplo, route)) {
+            return world::kNoNation;
+        }
+        // La ruta empieza en mis provincias; recorrer hasta el destino.
+        for (std::size_t i = 0U; i < route.size(); ++i) {
+            const std::uint16_t pid = route[i];
+            if (pid >= ctx.world->provinces.size()) continue;
+            const std::uint8_t nid = ctx.world->provinces[pid].nation_id;
+            if (nid == ctx.nation_id || nid == ctx.world->provinces[target_pid].nation_id) continue;
+            if (is_neutral_blocker(nid)) return nid;
+        }
+        return world::kNoNation;
+    };
+
+    // Ejércitos comprometidos en alguna campaña: no tocarlos (embarcarlos
+    // descarrilaría la campaña terrestre que los está usando).
+    std::vector<char> army_in_campaign(ctx.mil->armies().size(), 0);
+    for (const Campaign& c : planner.campaigns()) {
+        if (c.status == CampaignStatus::Completed || c.status == CampaignStatus::Cancelled) continue;
+        for (std::uint32_t aid : c.assigned_armies) {
+            if (aid < army_in_campaign.size()) army_in_campaign[aid] = 1;
+        }
+    }
+    auto is_free_army = [&](const military::Army& ar) {
+        return ar.id < army_in_campaign.size() && !army_in_campaign[ar.id];
+    };
+
+    // --- Fase 1: completar tránsitos en curso. ------------------------
+    // Una flota con tropas embarcadas atracada en una costa y sin plan de
+    // desembarco automático: desembarcar aquí. Las flotas que navegan bajo el
+    // plan automático del motor (auto_disembark_pending) ya se gestionan
+    // solas al atracar.
+    for (const military::Army& a : ctx.mil->armies()) {
+        if (!a.is_alive() || a.owner_nation != ctx.nation_id) continue;
+        if (a.domain != military::UnitDomain::Naval) continue;
+        if (!a.is_carrying_troops()) continue;
+        if (a.auto_disembark_pending) continue;
+        const std::uint16_t docked = a.location_province;
+        if (docked == world::kNoProvince || docked >= ctx.world->provinces.size()) continue;
+        if (!ctx.world->provinces[docked].is_coastal) continue;
+        if (a.amphibious_state == military::AmphibiousState::Landing) continue;
+        if (ctx.mil->order_naval_disembark_at_province(a.id, docked).is_ok()) {
+            ++out_transit_planned;
+            char buf[160];
+            std::snprintf(buf, sizeof(buf),
+                          "%s desembarca tropas en %s tras tránsito por mar.",
+                          ctx.nation_name(ctx.nation_id), ctx.province_name(docked));
+            decisions.record_direct(ctx.nation_id, ctx.now, "Tránsito por mar", 80, 2,
+                                    "Desembarque tras rodear por mar bloqueadores terrestres", buf);
+            return true;
+        }
+    }
+
+    // --- Fase 2: planificar un nuevo tránsito por mar. ----------------
+    // Para una campaña con ruta terrestre bloqueada por un neutral, embarcar
+    // un ejército LIBRE en el puerto de embarque y ordenar a la flota navegar
+    // hasta una costa más allá del bloqueador con desembarco automático. No
+    // se altera el estado de la campaña: la flota lleva la intención en su
+    // propia orden de navegación.
+    std::vector<std::uint32_t> fleet_ids;
+    for (const military::Army& a : ctx.mil->armies()) {
+        if (!a.is_alive() || a.owner_nation != ctx.nation_id) continue;
+        if (a.domain == military::UnitDomain::Naval &&
+            a.transport_capacity_total(ctx.mil->config()) > 0 &&
+            a.state != military::OperationalState::InCombat &&
+            a.amphibious_state != military::AmphibiousState::Landing &&
+            a.amphibious_state != military::AmphibiousState::PreparingLanding) {
+            fleet_ids.push_back(a.id);
+        }
+    }
+    if (fleet_ids.empty()) return false;
+
+    for (const Campaign& camp : planner.campaigns()) {
+        if (camp.is_amphibious) continue;
+        if (camp.status == CampaignStatus::Completed || camp.status == CampaignStatus::Cancelled) continue;
+        const std::uint16_t target = camp.target_province;
+        if (target == world::kNoProvince || target >= ctx.world->provinces.size()) continue;
+
+        // Provincia de origen: la de la campaña o la mía más cercana al objetivo.
+        std::uint16_t staging = camp.staging_province;
+        if (staging == world::kNoProvince || staging >= ctx.world->provinces.size() ||
+            ctx.world->provinces[staging].nation_id != ctx.nation_id) {
+            // BFS desde el objetivo hacia atrás: primera provincia mía (más cercana).
+            const std::size_t n = ctx.world->provinces.size();
+            std::vector<std::int32_t> prev(n, -1);
+            std::vector<char> visited(n, 0);
+            std::vector<std::uint16_t> q;
+            q.push_back(target);
+            visited[target] = 1;
+            staging = world::kNoProvince;
+            for (std::size_t qi = 0U; qi < q.size() && staging == world::kNoProvince; ++qi) {
+                const std::uint16_t cur = q[qi];
+                for (const world::ProvinceNeighbor& nb : ctx.world->provinces[cur].neighbors) {
+                    if (nb.province_id >= n || visited[nb.province_id]) continue;
+                    const std::uint8_t nb_nation = ctx.world->provinces[nb.province_id].nation_id;
+                    if (nb_nation != ctx.nation_id && ctx.diplo->is_at_war(ctx.nation_id, nb_nation)) continue;
+                    visited[nb.province_id] = 1;
+                    prev[nb.province_id] = static_cast<std::int32_t>(cur);
+                    q.push_back(nb.province_id);
+                    if (nb_nation == ctx.nation_id) {
+                        staging = nb.province_id;
+                        break;
+                    }
+                }
+            }
+        }
+        if (staging == world::kNoProvince) continue;
+        if (!ctx.world->provinces[staging].is_coastal) continue;
+
+        // ¿La ruta terrestre está bloqueada por un neutral?
+        const std::uint8_t blocker = first_blocker_on_route(target);
+        if (blocker == world::kNoNation) continue;
+
+        // Ejército terrestre libre en el puerto de embarque.
+        std::uint32_t passenger_id = military::kInvalidMilitaryId;
+        for (const military::Army& ar : ctx.mil->armies()) {
+            if (!ar.is_alive() || ar.owner_nation != ctx.nation_id ||
+                ar.domain != military::UnitDomain::Land ||
+                ar.location_province != staging) {
+                continue;
+            }
+            if (!is_free_army(ar)) continue;
+            passenger_id = ar.id;
+            break;
+        }
+        if (passenger_id == military::kInvalidMilitaryId) continue;
+
+        // Flota de transporte ya atracada en el puerto de embarque.
+        std::uint32_t fleet_id = military::kInvalidMilitaryId;
+        for (std::uint32_t fid : fleet_ids) {
+            const military::Army* f = ctx.mil->find_army(fid);
+            if (f != nullptr && f->is_alive() && f->location_province == staging) {
+                fleet_id = fid;
+                break;
+            }
+        }
+        if (fleet_id == military::kInvalidMilitaryId) continue;
+
+        // Costa de desembarco más allá del bloqueador: costa del objetivo (si
+        // estamos en guerra con esa nación) o costa accesible desde donde el
+        // objetivo ya no requiere cruzar el neutral.
+        const std::uint8_t target_nation = ctx.world->provinces[target].nation_id;
+        const bool at_war_with_target = ctx.diplo->is_at_war(ctx.nation_id, target_nation);
+        std::uint16_t disembark = world::kNoProvince;
+        std::int32_t best_risk = 999;
+        const std::size_t total_p = ctx.world->provinces.size();
+        const std::size_t scan_lim = std::min<std::size_t>(total_p, 240U);
+        for (std::size_t pid = 0U; pid < scan_lim; ++pid) {
+            const world::Province& pr = ctx.world->provinces[pid];
+            if (!pr.is_coastal) continue;
+            if (at_war_with_target && pr.nation_id != target_nation) continue;
+            if (!at_war_with_target && pr.nation_id == ctx.nation_id) continue;
+            // Debe quedar más allá del bloqueador: desde allí, el objetivo no
+            // debe requerir cruzar el bloqueador.
+            if (first_blocker_on_route(static_cast<std::uint16_t>(pid)) != world::kNoNation) {
+                continue;
+            }
+            std::vector<std::uint32_t> r;
+            std::int32_t risk = 0;
+            if (!validate_naval_crossing(ctx, fleet_id, static_cast<std::uint16_t>(pid), 0, r, risk)) {
+                continue;
+            }
+            if (risk < best_risk) {
+                best_risk = risk;
+                disembark = static_cast<std::uint16_t>(pid);
+            }
+        }
+        if (disembark == world::kNoProvince || best_risk >= 92) continue;
+
+        // Embarcar y ordenar la navegación con desembarco automático.
+        if (!ctx.mil->order_embark(passenger_id, fleet_id).is_ok()) continue;
+        if (!ctx.mil->order_naval_disembark_at_province(fleet_id, disembark).is_ok()) continue;
+        ++out_transit_planned;
+
+        char buf[192];
+        std::snprintf(buf, sizeof(buf),
+                      "%s tramita tránsito por mar desde %s hacia %s (bloqueador %s, riesgo %d%%).",
+                      ctx.nation_name(ctx.nation_id),
+                      ctx.province_name(staging),
+                      ctx.province_name(disembark),
+                      ctx.nation_name(blocker),
+                      best_risk);
+        decisions.record_direct(ctx.nation_id, ctx.now, "Tránsito por mar", 80, 2,
+                                "Rodar por mar alrededor de bloqueadores terrestres", buf);
+        return true;
+    }
+    return false;
+}
 void LogisticsAI::execute_naval_warfare_and_patrols(
     const AIContext& ctx,
     const ThreatReport& threats,
@@ -6062,12 +6363,154 @@ void MilitaryAI::execute(
     // 5. Intentar planificación anfibia si hay guerra activa y flota disponible.
     if (threats.active_war_fronts > 0) {
         logistics.plan_and_execute_amphibious(ctx, threats, planner, decisions, out_amph_planned);
+        // 5b. Tránsito por mar cuando la ruta terrestre a un objetivo está
+        //     bloqueada por una nación neutral (sin derecho de paso).
+        logistics.plan_sea_transit(ctx, threats, planner, decisions, out_amph_planned);
     }
 }
 
 // ============================================================================
 // DiplomaticAI
 // ============================================================================
+
+void DiplomaticAI::try_right_of_passage(
+    const AIContext& ctx,
+    const PersonalityWeights& weights,
+    const EconomicPlan& econ_plan,
+    const ThreatReport& threats,
+    DecisionEngine& decisions,
+    std::int32_t& out_actions) {
+    if (ctx.world == nullptr || ctx.diplo == nullptr || ctx.mil == nullptr) return;
+    (void)weights;
+    (void)threats;
+    const std::size_t n_count = std::min(ctx.world->nations.size(), kMaxAINations);
+    if (econ_plan.in_crisis) return;  // Sin capacidad de projectar fuerza.
+
+    // Capacidad mínima para pedir paso (no pedir con una fuerza trivial).
+    const std::int32_t my_strength = threats.own_total_strength;
+    if (my_strength < 10) return;
+
+    const victory::Coalition* my_col =
+        (ctx.victory != nullptr && ctx.victory->is_initialized())
+            ? ctx.victory->nation_coalition(ctx.nation_id) : nullptr;
+
+    // Colector de frentes donde quiero participar: enemigos de mis aliados
+    // (coalición o alianza bilateral) y mis propias guerras activas.
+    std::vector<std::uint8_t> front_enemies;
+    front_enemies.reserve(16U);
+    for (std::size_t j = 0U; j < n_count; ++j) {
+        const auto other = static_cast<std::uint8_t>(j);
+        if (other == ctx.nation_id) continue;
+        const auto& rel = ctx.diplo->relation(ctx.nation_id, other);
+        const bool same_col = (my_col != nullptr &&
+                               std::find(my_col->members.begin(), my_col->members.end(),
+                                         other) != my_col->members.end());
+        const bool is_ally = (rel.state == DiplomaticState::Alliance) || same_col;
+        if (!is_ally) continue;
+        // ¿Con quién combate ese aliado?
+        for (std::size_t k = 0U; k < n_count; ++k) {
+            const auto enemy = static_cast<std::uint8_t>(k);
+            if (enemy == ctx.nation_id || enemy == other) continue;
+            if (ctx.diplo->is_at_war(other, enemy)) {
+                front_enemies.push_back(enemy);
+            }
+        }
+    }
+    // Mis propias guerras activas: también quiero alcanzar el frente.
+    for (std::size_t j = 0U; j < n_count; ++j) {
+        const auto other = static_cast<std::uint8_t>(j);
+        if (other != ctx.nation_id && ctx.diplo->is_at_war(ctx.nation_id, other)) {
+            front_enemies.push_back(other);
+        }
+    }
+    if (front_enemies.empty()) return;
+
+    // Para cada frente, buscar la ruta terrestre segura más corta hacia el
+    // enemigo y detectar el primer bloqueador neutral.
+    std::uint8_t best_blocker = world::kNoNation;
+    std::uint8_t best_enemy = world::kNoNation;
+    std::size_t best_route_len = 0U;
+    std::vector<std::uint16_t> best_route;
+
+    for (std::uint8_t enemy : front_enemies) {
+        std::vector<std::uint16_t> route;
+        if (!shortest_land_route_avoiding_enemies(
+                *ctx.world, ctx.nation_id, enemy, ctx.nation_id, *ctx.diplo, route)) {
+            continue;
+        }
+        // Recorrer la ruta buscando la primera provincia de un neutral bloqueador.
+        for (std::uint16_t pid : route) {
+            if (pid >= ctx.world->provinces.size()) continue;
+            const std::uint8_t nid = ctx.world->provinces[pid].nation_id;
+            if (nid == ctx.nation_id || nid == enemy) continue;
+            // ¿Es neutral respecto a mí (no enemigo, no aliado, no vasallo)?
+            if (ctx.diplo->is_at_war(ctx.nation_id, nid)) continue;
+            const auto& rb = ctx.diplo->relation(ctx.nation_id, nid);
+            if (rb.state == DiplomaticState::Alliance ||
+                rb.state == DiplomaticState::NonAggression ||
+                rb.state == DiplomaticState::RightOfPassage) {
+                continue;  // Ya tengo alguna relación que permite transitar.
+            }
+            if (ctx.diplo->is_vassal_of(ctx.nation_id, nid) ||
+                ctx.diplo->is_vassal_of(nid, ctx.nation_id)) {
+                continue;
+            }
+            // Bloqueador neutral encontrado: evaluar si conviene pedirle paso.
+            const std::size_t route_len = route.size();
+            if (best_blocker == world::kNoNation || route_len < best_route_len) {
+                best_blocker = nid;
+                best_enemy = enemy;
+                best_route_len = route_len;
+                best_route = route;
+            }
+            break;  // Primer bloqueador de la ruta es el candidato.
+        }
+        if (best_blocker != world::kNoNation && best_route_len <= 40U) break;
+    }
+
+    if (best_blocker == world::kNoNation) return;
+
+    // Ya tengo derecho de paso concedido: nada que pedir.
+    if (ctx.diplo->can_transit(ctx.nation_id, best_blocker)) return;
+    // En guerra con el bloqueador: no se pide paso, se ataca.
+    if (ctx.diplo->is_at_war(ctx.nation_id, best_blocker)) return;
+    // Cooldown y rechazos recientes.
+    if (ctx.diplo->is_on_cooldown(ctx.nation_id, best_blocker, ctx.now)) return;
+    if (recently_rejected_agreement(*ctx.diplo, ctx.nation_id, best_blocker,
+                                    DiplomaticProposalKind::RightOfPassage,
+                                    10 * simulation::kSecondsPerDay, ctx.now)) {
+        return;  // Rechazado recientemente: la opción de fuerza se evalúa en la guerra.
+    }
+    // Ya hay una propuesta pendiente con ese bloqueador.
+    bool pending_rop = false;
+    for (const DiplomaticProposal& pr : ctx.diplo->pending_proposals_from(ctx.nation_id)) {
+        if (pr.active && pr.to_nation == best_blocker) {
+            pending_rop = true;
+            break;
+        }
+    }
+    if (pending_rop) return;
+
+    char reason_buf[160];
+    std::snprintf(reason_buf, sizeof(reason_buf),
+                  "tránsito militar para reforzar el frente contra %s",
+                  ctx.nation_name(best_enemy));
+    if (!ctx.diplo->propose_agreement(
+            ctx.nation_id, best_blocker, DiplomaticProposalKind::RightOfPassage,
+            reason_buf)) {
+        return;
+    }
+    ++out_actions;
+    char buf[192];
+    std::snprintf(buf, sizeof(buf),
+                  "%s solicita derecho de paso a %s para alcanzar el frente contra %s "
+                  "(ruta terrestre bloqueada).",
+                  ctx.nation_name(ctx.nation_id),
+                  ctx.nation_name(best_blocker),
+                  ctx.nation_name(best_enemy));
+    decisions.record_direct(ctx.nation_id, ctx.now, "Derecho de paso", 78, 2,
+                            "Transito diplomático para reforzar frentes", buf);
+}
 
 void DiplomaticAI::execute(
     const AIContext& ctx,
@@ -7065,6 +7508,14 @@ void DiplomaticAI::execute(
         }
     }
 
+    // 3d. Derechos de paso: si un frente aliado (o mi propia guerra) está
+    //     bloqueado por una nación neutral, pedir derecho de paso para
+    //     cruzar. Si me rechazan, la opción de fuerza contra el bloqueador
+    //     queda evaluada en la declaración de guerra (sección 4).
+    if (out_actions < ctx.config->max_diplomatic_actions_per_eval) {
+        try_right_of_passage(ctx, weights, econ_plan, threats, decisions, out_actions);
+    }
+
     // 4. Declarar guerra FORMAL (ventana de preparación militar e industrial Días 1-6+,
     //    movilización escalonada, foco estricto de 1 frente hasta Día 22 y anticerco global).
     const auto& my_meta_war = ctx.diplo->political_meta(ctx.nation_id);
@@ -7205,12 +7656,18 @@ void DiplomaticAI::execute(
             req_ratio = std::max(65, req_ratio);
 
             if (ratio >= req_ratio || (endgame_sweep && other_provs_cnt <= 4)) {
+                // Bloqueador que rechazó nuestro derecho de paso: prioridad para
+                // forzar una ofensiva contra él cuando la capacidad lo permita.
+                const bool rop_rejector =
+                    recently_rejected_kind(other, DiplomaticProposalKind::RightOfPassage,
+                                           15 * simulation::kSecondsPerDay);
                 const std::int32_t score = ratio + rel.border_friction * 2 - rel.opinion * 4 +
                                            (is_col_target ? 180 : 0) +
                                            ((my_prov_cnt >= 10 && other_provs_cnt <= 4 && ratio >= 180) ? 140 : 0) +
                                            (endgame_sweep && other_provs_cnt <= 3 ? 120 : 0) +
                                            (active_col != nullptr && other_col != nullptr && active_col != other_col ? 80 : 0) +
-                                           (rel.state == DiplomaticState::Neutral ? 30 : -20);
+                                           (rel.state == DiplomaticState::Neutral ? 30 : -20) +
+                                           (rop_rejector ? 140 : 0);
                 if (score > best_score) {
                     best_score = score;
                     best_target = other;
