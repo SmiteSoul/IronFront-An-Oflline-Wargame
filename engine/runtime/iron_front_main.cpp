@@ -24,6 +24,8 @@
 #include "engine/geo/geo_types.hpp"
 #include "engine/geo/scenario_save.hpp"
 #include "engine/graphics/camera2d.hpp"
+#include "engine/graphics/pixel_renderer.hpp"
+#include "engine/graphics/test_sprites.hpp"
 #include "engine/graphics/types.hpp"
 #include "engine/localization/localization.hpp"
 #include "engine/logging/logger.hpp"
@@ -851,6 +853,8 @@ struct IronFrontApp {
     bool spectator_mode = false;
     bool spectator_panel_open = true;
     bool show_spectator_setup_modal = false;
+    bool show_benchmark_modal = false;
+    std::string benchmark_results;
     engine::geo::AdminDetailLevel spectator_detail = engine::geo::AdminDetailLevel::Admin1;
     int wizard_step = 0;
     std::uint8_t wizard_nation_id = 0;
@@ -929,6 +933,7 @@ inline void close_all_overlays(IronFrontApp& app) noexcept {
     app.show_alerts_popover = false;
     app.show_options_modal = false;
     app.show_spectator_setup_modal = false;
+    app.show_benchmark_modal = false;
     app.lclick_lasso_armed = false;
     app.box_selecting = false;
     app.lasso_points.clear();
@@ -3677,9 +3682,9 @@ void center_camera_on_nation(IronFrontApp& app, std::uint8_t nation_id) noexcept
 
 // Geometría del menú principal / asistente de campaña (centrado dentro de 960x540)
 constexpr int kMenuW = 860;
-constexpr int kMenuH = 476;
+constexpr int kMenuH = 504;
 constexpr int kMenuX = (kLogicalWidth - kMenuW) / 2;   // 50
-constexpr int kMenuY = (kLogicalHeight - kMenuH) / 2;  // 32
+constexpr int kMenuY = (kLogicalHeight - kMenuH) / 2;  // 18
 constexpr int kWizPerPage = 9;
 
 // Botones Paso 0 (Menú Principal limpio de gran estrategia)
@@ -3689,6 +3694,7 @@ constexpr HudButton kWiz0BtnSpectate {kMenuX + 250, kMenuY + 360, 360, 28, "MODO
 constexpr HudButton kWiz0BtnLoad     {kMenuX + 250, kMenuY + 394, 175, 24, "CARGAR PARTIDA"};
 constexpr HudButton kWiz0BtnTutorial {kMenuX + 435, kMenuY + 394, 175, 24, "TUTORIAL Y AYUDA"};
 constexpr HudButton kWiz0BtnOptions  {kMenuX + 250, kMenuY + 422, 175, 22, "OPCIONES"};
+constexpr HudButton kWiz0BtnBenchmark {kMenuX + 250, kMenuY + 448, 360, 22, "BENCHMARK DEL MOTOR"};
 constexpr HudButton kWiz0BtnQuit     {kMenuX + 435, kMenuY + 422, 175, 22, "SALIR"};
 
 // Geometría de la barra y cuadro resumen de Modo Espectador
@@ -4172,6 +4178,9 @@ constexpr HudButton kWiz2BtnLvlN1    {kMenuX + 440, kMenuY + 330, 180, 30, "PAÍ
 constexpr HudButton kWiz2BtnBack     {kMenuX + 22,  kMenuY + 428, 140, 32, "< VOLVER"};
 constexpr HudButton kWiz2BtnPlay     {kMenuX + 280, kMenuY + 382, 300, 42, "¡COMENZAR PARTIDA!"};
 
+void run_benchmark(IronFrontApp& app);          // definido mas abajo (benchmark del motor)
+void render_benchmark_modal(IronFrontApp& app, int ox, int oy) noexcept;
+
 void handle_main_menu_click(IronFrontApp& app, int lx, int ly) noexcept {
     if (app.wizard_step == 0) {
         if (point_in_button(lx, ly, kWiz0BtnContinue)) {
@@ -4215,6 +4224,15 @@ void handle_main_menu_click(IronFrontApp& app, int lx, int ly) noexcept {
             app.wizard_msg.clear();
         } else if (point_in_button(lx, ly, kWiz0BtnOptions)) {
             app.show_options_modal = !app.show_options_modal;
+        } else if (point_in_button(lx, ly, kWiz0BtnBenchmark)) {
+            // Benchmark del motor (simulacion + IA + render) sobre un world fresco,
+            // sin tocar la partida en curso. Los resultados se muestran en un modal.
+            app.show_main_menu = false;
+            app.show_options_modal = false;
+            app.show_spectator_setup_modal = false;
+            app.wizard_msg.clear();
+            run_benchmark(app);
+            app.show_benchmark_modal = true;
         } else if (point_in_button(lx, ly, kWiz0BtnQuit)) {
 #if !defined(__EMSCRIPTEN__)
             app.quit = true;
@@ -4503,14 +4521,15 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
         draw_wbtn(kWiz0BtnTutorial, false, kBrass, 1);
         draw_wbtn(kWiz0BtnOptions, app.show_options_modal, kMuted, 1);
         draw_wbtn(kWiz0BtnQuit, false, kWarn, 1);
+        draw_wbtn(kWiz0BtnBenchmark, false, Color{150, 210, 150, 255}, 1);
 
         if (!app.wizard_msg.empty()) {
             const int mw = engine::platform::utf8_glyph_count(app.wizard_msg.c_str()) * 6;
-            draw_bitmap_text(app.renderer, mx + (kMenuW - mw) / 2, my + 452, app.wizard_msg.c_str(), kWarn, 1);
+            draw_bitmap_text(app.renderer, mx + (kMenuW - mw) / 2, my + 478, app.wizard_msg.c_str(), kWarn, 1);
         } else {
             const char* hint = "IRON FRONT · 1908–1914 · F5 guardar · F1 ayuda · F10 alternar Modo Espectador IA.";
             const int hw = engine::platform::utf8_glyph_count(hint) * 6;
-            draw_bitmap_text(app.renderer, mx + (kMenuW - hw) / 2, my + 452, hint, kMuted, 1);
+            draw_bitmap_text(app.renderer, mx + (kMenuW - hw) / 2, my + 478, hint, kMuted, 1);
         }
         return;
     }
@@ -5619,6 +5638,9 @@ void poll_events(IronFrontApp& app) noexcept {
                         app.show_spectator_setup_modal = false;
                     } else if (app.show_options_modal) {
                         app.show_options_modal = false;
+                    } else if (app.show_benchmark_modal) {
+                        app.show_benchmark_modal = false;
+                        app.show_main_menu = true;
                     } else if (app.show_alerts_popover) {
                         app.show_alerts_popover = false;
                     } else if (app.mil_target_mode != MilTargetMode::None) {
@@ -5833,6 +5855,17 @@ void poll_events(IronFrontApp& app) noexcept {
                                 app.show_labels = !app.show_labels;
                             } else if (lx >= ox_m + 110 && lx < ox_m + 250 && ly >= oy_m + 168 && ly < oy_m + 194) {
                                 app.show_options_modal = false;
+                            }
+                        } else if (app.show_benchmark_modal) {
+                            const int bx_m = 230, by_m = 140, bw_m = 500, bh_m = 360;
+                            // X de cerrar (arriba a la derecha)
+                            if (lx >= bx_m + bw_m - 28 && lx < bx_m + bw_m - 8 && ly >= by_m + 8 && ly < by_m + 26) {
+                                app.show_benchmark_modal = false;
+                                app.show_main_menu = true;
+                            } else if (lx >= bx_m + bw_m / 2 - 70 && lx < bx_m + bw_m / 2 + 70 &&
+                                       ly >= by_m + bh_m - 40 && ly < by_m + bh_m - 14) {
+                                app.show_benchmark_modal = false;
+                                app.show_main_menu = true;
                             }
                         } else {
                             handle_main_menu_click(app, lx, ly);
@@ -9234,6 +9267,300 @@ void render_info_panel(const IronFrontApp& app, int ox, int oy) noexcept {
             draw_bitmap_text(app.renderer, tx, oy + kInfoPanelY + 246, pgl, kTextBrass, 1);
         }
     }
+}
+
+// ---- Benchmark del motor (opción del menú principal) ----
+// Ejecuta simulación + IA + render sobre un world fresco, sin tocar la partida
+// en curso. Los resultados se guardan en app.benchmark_results para mostrarlos
+// en un modal (render_benchmark_modal). Reutiliza el mismo wiring que
+// tests/engine_bench.cpp. Usa el real_pack ya cargado por el juego.
+void run_benchmark(IronFrontApp& app) {
+    using namespace engine;
+    app.benchmark_results.clear();
+    std::string out;
+
+    // El juego ya cargó el geopack real en app.real_pack. Si no está,
+    // caemos al lector de disco (uso nativo sin precarga).
+    geo::RealCountryPack pack;
+    if (app.real_pack_loaded && !app.real_pack.periods.empty()) {
+        pack = app.real_pack;
+    } else {
+        std::vector<std::uint8_t> raw;
+        {
+            const char* kPaths[] = {
+                "data/europa_1908.ifgeo", "../data/europa_1908.ifgeo", "/data/europa_1908.ifgeo"
+            };
+            for (const char* p : kPaths) {
+                std::FILE* f = std::fopen(p, "rb");
+                if (!f) continue;
+                std::fseek(f, 0, SEEK_END);
+                const long sz = std::ftell(f);
+                if (sz > 0) {
+                    std::rewind(f);
+                    raw.resize(static_cast<std::size_t>(sz));
+                    const std::size_t rd = std::fread(raw.data(), 1U, raw.size(), f);
+                    if (rd != raw.size()) raw.clear();
+                }
+                std::fclose(f);
+                if (!raw.empty()) break;
+            }
+        }
+        if (raw.empty() || !geo::load_geopack_from_memory(raw.data(), raw.size(), pack).is_ok() ||
+            pack.periods.empty()) {
+            out = "BENCHMARK: no se pudo leer data/europa_1908.ifgeo.\n"
+                  "Ejecuta el juego desde la raíz del repo (o con datos precargados).";
+            app.benchmark_results = out;
+            return;
+        }
+    }
+
+    // World fresco (mismo wiring que engine_bench.cpp / telemetry_match).
+    struct BenchWorld {
+        world::WorldMap world;
+        geo::RealMapContext rctx;
+        simulation::SimulationManager sim;
+        economy::EconomySystem econ;
+        military::MilitarySystem mil;
+        ai::AIManager ai;
+        province::ProvinceManager pm;
+        economy::WorldMarket market;
+        bool init(const geo::RealCountryPack& pk) {
+            const auto* p1908 = &pk.periods[0];
+            if (!geo::build_real_world_map(*p1908, geo::AdminDetailLevel::Admin1, false,
+                                          960, 490, world, rctx).is_ok()) return false;
+            simulation::SimulationConfig sc = {};
+            sc.start_date = {p1908->effective_start_year(), p1908->start_month, p1908->start_day, 0, 0, 0};
+            sc.rng_seed = 19081914ULL;
+            sim.initialize(sc);
+            geo::RealToGameEconomyScale esc = {};
+            if (!geo::initialize_real_world_economy(*p1908, rctx, world, esc, sim, econ).is_ok()) return false;
+            if (!mil.initialize(world, sim, econ, military::make_default_military_config(),
+                                p1908, &rctx, true).is_ok()) return false;
+            ai::AIConfig ac = {};
+            if (!ai.initialize(world, sim, econ, mil, ac, 0xFFU).is_ok()) return false;
+            ai.doctrine().load_from_file("data/doctrina_iron_front.json");
+            ai.diplomacy().apply_historical_1908_diplomacy();
+            province::ProvinceConfig pc = {};
+            if (!pm.initialize(world, sim, econ, mil, &ai.diplomacy(), &ai.intelligence(),
+                               &rctx, pc, p1908).is_ok()) return false;
+            ai.attach_province_manager(&pm);
+            std::vector<std::string> names;
+            for (const auto& wn : world.nations) names.push_back(wn.name);
+            economy::MarketConfig mc = {};
+            if (!market.initialize(econ, sim, mc, &ai.diplomacy(), &names).is_ok()) return false;
+            ai.attach_world_market(&market);
+            return true;
+        }
+        // Conteo de fuerzas codificado en 64 bits: (armies << 32) | unit_qty.
+        std::uint64_t count_forces() const {
+            std::uint64_t a = 0, q = 0;
+            for (const auto& ar : mil.armies()) {
+                if (!ar.is_alive()) continue;
+                ++a;
+                for (const auto& g : ar.units) {
+                    if (g.quantity > 0) q += static_cast<std::uint64_t>(g.quantity);
+                }
+            }
+            return (a << 32) | q;
+        }
+    };
+
+    BenchWorld bw;
+    if (!bw.init(pack)) {
+        out = "BENCHMARK: inicialización del world fallida.";
+        app.benchmark_results = out;
+        return;
+    }
+
+    const int total_days = 60;
+    char line[256];
+    out += "=== BENCHMARK DEL MOTOR IRON FRONT ===\n";
+    std::snprintf(line, sizeof(line), "World: %zu naciones, %zu provincias\n",
+                  bw.world.nations.size(), bw.world.provinces.size());
+    out += line;
+
+    // ---- A) Simulación + IA: avance día a día ----
+    out += "\n[A] SIMULACIÓN + IA — avance día a día\n";
+    double sum_ms = 0.0, max_ms = 0.0;
+    std::uint64_t total_events = 0;
+    std::uint64_t last_armies = 0, last_qty = 0;
+    for (int d = 1; d <= total_days; ++d) {
+        const std::uint64_t t0 = platform::get_monotonic_time_ns();
+        const std::uint64_t ev = bw.sim.step_one_day();
+        const std::uint64_t t1 = platform::get_monotonic_time_ns();
+        const double ms = static_cast<double>(t1 - t0) / 1000000.0;
+        sum_ms += ms;
+        if (ms > max_ms) max_ms = ms;
+        total_events += ev;
+        const std::uint64_t fc = bw.count_forces();
+        last_armies = static_cast<std::uint64_t>(fc >> 32);
+        last_qty = fc & 0xFFFFFFFFULL;
+        if (d % 10 == 0 || d == total_days) {
+            std::snprintf(line, sizeof(line), "  día %3d: %7.2f ms | ejércitos=%llu unidades=%llu",
+                          d, ms, (unsigned long long)last_armies, (unsigned long long)last_qty);
+            out += line; out += "\n";
+        }
+    }
+    const double avg_ms = sum_ms / static_cast<double>(total_days);
+    std::snprintf(line, sizeof(line), "  PROMEDIO: %.2f ms/día | MÁX: %.2f ms/día | EVENTOS: %llu",
+                  avg_ms, max_ms, (unsigned long long)total_events);
+    out += line; out += "\n";
+    std::snprintf(line, sizeof(line), "  Ejércitos finales: %llu | Unidades finales: %llu",
+                  (unsigned long long)last_armies, (unsigned long long)last_qty);
+    out += line; out += "\n";
+
+    // ---- B) IA aislada ----
+    out += "\n[B] IA AISLADA — evaluaciones forzadas por nación\n";
+    struct EvalSet { const char* name; void (ai::AIManager::*fn)(std::uint8_t); };
+    const EvalSet evals[] = {
+        {"Estratégica",   &ai::AIManager::run_strategic_eval_now},
+        {"Económica",     &ai::AIManager::run_economic_eval_now},
+        {"Militar",       &ai::AIManager::run_military_eval_now},
+        {"Táctica",       &ai::AIManager::run_tactical_eval_now},
+        {"Diplomática",   &ai::AIManager::run_diplomatic_eval_now},
+        {"Inteligencia",  &ai::AIManager::run_intel_eval_now},
+    };
+    const std::size_t nations = bw.world.nations.size();
+    for (const auto& e : evals) {
+        const std::uint64_t t0 = platform::get_monotonic_time_ns();
+        for (std::size_t i = 0; i < nations; ++i) {
+            (bw.ai.*(e.fn))(static_cast<std::uint8_t>(i));
+        }
+        const std::uint64_t t1 = platform::get_monotonic_time_ns();
+        const double ms = static_cast<double>(t1 - t0) / 1000000.0;
+        std::snprintf(line, sizeof(line), "  %-12s %8.2f ms total (%.3f ms/nación)",
+                      e.name, ms, ms / static_cast<double>(nations));
+        out += line; out += "\n";
+    }
+
+    // ---- C) Renderizado (PixelRenderer fresco, como el benchmark standalone) ----
+    out += "\n[C] RENDERIZADO — throughput de sprites\n";
+    graphics::RendererConfig cfg = {};
+    cfg.internal_width = 640;
+    cfg.internal_height = 360;
+    cfg.window_width = 640;
+    cfg.window_height = 360;
+    cfg.scale_mode = graphics::DisplayScaleMode::AutoInteger;
+    cfg.vsync = false;
+    cfg.title = "IronFront Bench";
+    graphics::PixelRenderer renderer;
+    if (renderer.initialize(cfg).is_ok()) {
+        graphics::TestSpriteSet sprites = {};
+        if (graphics::build_test_sprite_set(renderer.resources(), sprites).is_ok()) {
+            const graphics::SpriteRegion& sprite = sprites.vehicle;
+            graphics::Camera2D cam;
+            cam.set_viewport(renderer.internal_width(), renderer.internal_height());
+            cam.set_zoom(6);
+            cam.set_position(0.0f, 0.0f);
+            constexpr int kWorldSpan = 4096;
+            const std::vector<int> counts = {1000, 2000, 5000};
+            std::snprintf(line, sizeof(line), "  %10s  %14s  %8s  %10s  %6s  %6s",
+                          "sprites", "ms/frame", "FPS", "draw_calls", "drawn", "culled");
+            out += line; out += "\n";
+            for (int n : counts) {
+                std::vector<std::pair<float, float>> pos;
+                pos.reserve(static_cast<std::size_t>(n));
+                for (int i = 0; i < n; ++i) {
+                    const float x = static_cast<float>((i * 53) % kWorldSpan) - static_cast<float>(kWorldSpan) / 2.0f;
+                    const float y = static_cast<float>((i * 31) % kWorldSpan) - static_cast<float>(kWorldSpan) / 2.0f;
+                    pos.emplace_back(x, y);
+                }
+                const int iters = std::max(10, n / 500);
+                double total_ms = 0.0;
+                std::uint32_t drawn = 0, culled = 0, calls = 0;
+                for (int it = 0; it < iters; ++it) {
+                    const std::uint64_t t0 = platform::get_monotonic_time_ns();
+                    renderer.begin_frame(graphics::Color{10, 10, 20, 255});
+                    for (const auto& p : pos) {
+                        renderer.draw_world_sprite(sprite, cam, p.first, p.second, false);
+                    }
+                    renderer.end_frame(graphics::Color{0, 0, 0, 255});
+                    const std::uint64_t t1 = platform::get_monotonic_time_ns();
+                    total_ms += static_cast<double>(t1 - t0) / 1000000.0;
+                    const auto& st = renderer.last_stats();
+                    drawn = st.sprites_drawn; culled = st.sprites_culled; calls = st.draw_calls;
+                }
+                const double avg = total_ms / static_cast<double>(iters);
+                const double fps = avg > 0.0 ? 1000.0 / avg : 0.0;
+                std::snprintf(line, sizeof(line), "  %10d  %14.3f  %8.1f  %10u  %6u  %6u",
+                              n, avg, fps, calls, drawn, culled);
+                out += line; out += "\n";
+            }
+            // Objetivo mínimo: 1000 sprites a 60 FPS (16.67 ms/frame).
+            constexpr int kTarget = 1000;
+            std::vector<std::pair<float, float>> pos;
+            pos.reserve(static_cast<std::size_t>(kTarget));
+            for (int i = 0; i < kTarget; ++i) {
+                const float x = static_cast<float>((i * 53) % kWorldSpan) - static_cast<float>(kWorldSpan) / 2.0f;
+                const float y = static_cast<float>((i * 31) % kWorldSpan) - static_cast<float>(kWorldSpan) / 2.0f;
+                pos.emplace_back(x, y);
+            }
+            double total_ms = 0.0;
+            const int iters = 30;
+            for (int it = 0; it < iters; ++it) {
+                const std::uint64_t t0 = platform::get_monotonic_time_ns();
+                renderer.begin_frame(graphics::Color{10, 10, 20, 255});
+                for (const auto& p : pos) {
+                    renderer.draw_world_sprite(sprite, cam, p.first, p.second, false);
+                }
+                renderer.end_frame(graphics::Color{0, 0, 0, 255});
+                const std::uint64_t t1 = platform::get_monotonic_time_ns();
+                total_ms += static_cast<double>(t1 - t0) / 1000000.0;
+            }
+            const double avg = total_ms / static_cast<double>(iters);
+            const double fps = avg > 0.0 ? 1000.0 / avg : 0.0;
+            const bool ok = avg <= 16.67;
+            std::snprintf(line, sizeof(line), "  OBJETIVO 1000 sprites: %.3f ms/frame, %.1f FPS -> %s",
+                          avg, fps, ok ? "OK (60 FPS)" : "Por encima del presupuesto");
+            out += line; out += "\n";
+        } else {
+            out += "  RENDER_SKIPPED: no se pudieron construir sprites de prueba.\n";
+        }
+        renderer.shutdown();
+    } else {
+        out += "  RENDER_SKIPPED: no se pudo init el PixelRenderer de benchmark.\n";
+    }
+
+    out += "\nPresiona ESCAPE o CERRAR para volver al menú.";
+    app.benchmark_results = out;
+}
+
+// Modal que muestra los resultados del benchmark (scroll automático si cabe).
+void render_benchmark_modal(IronFrontApp& app, int ox, int oy) noexcept {
+    if (!app.show_benchmark_modal) return;
+    namespace hud = engine::runtime::hud;
+    using engine::graphics::Color;
+    const int bx = ox + 230, by = oy + 140, bw = 500, bh = 360;
+
+    hud::fill_rc(app.renderer, bx - 6, by - 6, bw + 12, bh + 12, Color{8, 12, 16, 200});
+    hud::draw_panel(app.renderer, bx, by, bw, bh, true);
+    hud::draw_text(app.renderer, bx + 18, by + 12, "BENCHMARK DEL MOTOR", hud::kBrass, 300);
+    hud::draw_button_box(app.renderer, bx + bw - 28, by + 8, 20, 18, "X", false,
+                         point_in_button(app.mouse_lx, app.mouse_ly, HudButton{230 + bw - 28, 148, 20, 18, "X"}),
+                         hud::kCream);
+
+    const int maxw = bw - 36;
+    int ty = by + 34;
+    const std::string& txt = app.benchmark_results;
+    std::size_t pos = 0;
+    while (pos < txt.size() && ty < by + bh - 32) {
+        const std::size_t nl = txt.find('\n', pos);
+        const std::string l = (nl == std::string::npos) ? txt.substr(pos) : txt.substr(pos, nl - pos);
+        pos = (nl == std::string::npos) ? txt.size() : nl + 1;
+        if (l.empty()) { ty += 6; continue; }
+        Color c = hud::kCream;
+        if (l.size() >= 2 && l[0] == '=' && l[1] == '=') c = hud::kBrass;
+        else if (!l.empty() && l[0] == '[') c = hud::kGood;
+        else if (l.find("OBJETIVO") != std::string::npos) c = hud::kWarn;
+        else if (l.find("SKIPPED") != std::string::npos || l.find("ERROR") != std::string::npos ||
+                 l.find("fallida") != std::string::npos) c = hud::kWarn;
+        draw_bitmap_text(app.renderer, bx + 18, ty, l.c_str(), c, 1, maxw);
+        ty += 13;
+    }
+
+    hud::draw_button_box(app.renderer, bx + bw / 2 - 70, by + bh - 38, 140, 26, "CERRAR", true,
+                         point_in_button(app.mouse_lx, app.mouse_ly, HudButton{230 + bw / 2 - 70, 140 + bh - 38, 140, 26, ""}),
+                         hud::kCream);
 }
 
 bool on_update(double delta_seconds, void* user_data) noexcept {
@@ -13513,6 +13840,9 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
         hud::draw_button_box(app->renderer, sx_m + 160, sy_m + 236, 140, 26, "CANCELAR",
                              false, point_in_button(app->mouse_lx, app->mouse_ly, HudButton{410, 361, 140, 26, ""}), hud::kMuted);
     }
+
+    // 2e-cuarto. Modal de Resultados del Benchmark del motor
+    render_benchmark_modal(*app, ox, oy);
 
     // 2f. Rail lateral circular y filtros de mapa (solo sobre mapa estratégico activo)
     if (app->prov_ui.screen == engine::runtime::ScreenMode::StrategicMap &&
