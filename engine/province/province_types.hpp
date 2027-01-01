@@ -63,6 +63,21 @@ constexpr bool harbor_disabled_for_province(std::uint16_t province_id) noexcept 
     return false;
 }
 
+/// true si la unidad es naval (requiere costa/puerto): Transport, Submarine,
+/// Cruiser y Battleship. Se usa junto a harbor_disabled_for_province para
+/// bloquear la producción/aparición de buques en provincias con cuenca aislada.
+constexpr bool is_naval_unit_type(military::UnitType t) noexcept {
+    switch (t) {
+        case military::UnitType::Transport:
+        case military::UnitType::Submarine:
+        case military::UnitType::Cruiser:
+        case military::UnitType::Battleship:
+            return true;
+        default:
+            return false;
+    }
+}
+
 /// Edificios e infraestructuras provinciales construibles (arquitectura ampliable basada en datos).
 enum class BuildingType : std::uint8_t {
     RecruitingOffice = 0, // Oficina de reclutamiento

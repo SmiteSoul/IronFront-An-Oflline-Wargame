@@ -82,7 +82,8 @@ otra cuenca (`water_component ≠ 1`) no tiene acceso a ese océano unificado.
 **Consecuencia.** Construir un puerto allí daría una **apariencia falsa de
 capacidad naval**: el jugador construiría el puerto, los barcos aparecerían en
 el mapa, pero no podrían salir de la cuenca aislada ni llegar a ningún océano
-principal. Por eso el puerto está **inhabilitado** para esas provincias.
+principal. Por eso **tanto la construcción de puertos como la producción y
+aparición de buques** están **inhabilitados** para esas provincias.
 
 ### 5.1 Análisis de detección
 
@@ -123,9 +124,11 @@ De las **97 provincias costeras** totales:
 
 ### 5.3 Implementación del bloqueo
 
-La inhabilitación se aplica en **dos puntos de validación** para que no exista
-ningún camino por el que se pueda construir (ni reconstruir) un puerto en estas
-provincias:
+La inhabilitación se aplica en **dos frentes** para que no exista ningún
+camino por el que se pueda construir un puerto **ni producir/aparecer
+buques** en estas provincias:
+
+**A. Construcción y reconstrucción de puertos:**
 
 1. **`ProvinceManager::can_build_in_parcel`** (`engine/province/province_manager.cpp`):
    rechaza la orden de construcción con el mensaje
@@ -134,12 +137,26 @@ provincias:
    `start_delegated_infra_from_queue` (`engine/military/military_system.cpp`):
    rechazan la orden con un `ErrorCode::InvalidState` y el mismo motivo.
 
+**B. Producción y aparición de buques** (Transport, Submarine, Cruiser,
+Battleship — las unidades navales):
+
+1. **`MilitarySystem::order_unit_production`** y
+   **`MilitarySystem::spawn_units_direct`** (`engine/military/military_system.cpp`):
+   rechazan la orden de producción o spawn con el mensaje
+   `"Esta provincia no admite buques: su cuenca marítima está aislada del océano principal"`.
+2. **`ProvinceManager::can_recruit_unit_in_province`**
+   (`engine/province/province_manager.cpp`): rechaza el reclutamiento de
+   unidades navales en la validación de la UI.
+3. **`nation_can_recruit_unit_at`** (`engine/ai/ai_components.cpp`): la IA
+   tampoco reclutará buques en estas provincias.
+
 La lista de provincias inhabilitadas se define en
 **`engine/province/province_types.hpp`**:
 
 - `kHarborDisabledProvinces = {53, 72, 143}` — constante de datos.
-- `harbor_disabled_for_province(province_id)` — lógica de consulta usada por
-  ambos puntos de validación.
+- `harbor_disabled_for_province(province_id)` — lógica de consulta.
+- `is_naval_unit_type(t)` — identifica las unidades navales (Transport,
+  Submarine, Cruiser, Battleship) para aplicar el bloqueo en la producción.
 
 **Reconstrucción**: si una de estas provincias llegara a tener un puerto
 destruido (por ejemplo, por un evento previo), la reconstrucción también se

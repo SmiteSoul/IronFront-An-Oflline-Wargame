@@ -1522,6 +1522,15 @@ bool ProvinceManager::can_recruit_unit_in_province(
 
     if (config_.enforce_unit_chronology_and_buildings) {
         const UnitTechRequirement& req = unit_tech_requirement(type);
+        if (is_naval_unit_type(type) && harbor_disabled_for_province(province_id)) {
+            // Provincias con cuenca marítima AISLADA: no se permite reclutar
+            // buques, independientemente del día o requisitos tecnológicos.
+            // Ver docs/navegacion_maritima.md.
+            if (out_reason_es != nullptr) {
+                *out_reason_es = "Esta provincia no admite buques: su cuenca marítima está aislada del océano principal.";
+            }
+            return false;
+        }
         const std::int32_t current_day = static_cast<std::int32_t>(
             std::max<std::int64_t>(0, sim_->current_time()) / simulation::kSecondsPerDay) + 1;
         if (current_day < req.min_day) {
