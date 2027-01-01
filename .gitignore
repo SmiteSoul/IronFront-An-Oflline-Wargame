@@ -1,6 +1,7 @@
 node_modules/
 build/
-dist/
+dist/*
+!dist/windows7/
 coverage/
 .DS_Store
 *.log
