@@ -333,6 +333,17 @@ public:
         DecisionEngine& decisions,
         std::int32_t& out_amphibious_planned);
 
+    /// Tránsito por mar cuando la ruta terrestre hacia un objetivo de campaña
+    /// está bloqueada por una nación neutral (sin derecho de paso concedido):
+    /// embarca un ejército en un puerto, lo navega alrededor del bloqueador
+    /// y lo desembarca en una costa más allá, para seguir por tierra.
+    bool plan_sea_transit(
+        const AIContext& ctx,
+        const ThreatReport& threats,
+        StrategicPlanner& planner,
+        DecisionEngine& decisions,
+        std::int32_t& out_transit_planned);
+
     /// Coordina escoltas de convoyes, patrullas submarinas/costeras y bloqueo/bombardeo naval.
     void execute_naval_warfare_and_patrols(
         const AIContext& ctx,
@@ -406,6 +417,19 @@ public:
 class DiplomaticAI {
 public:
     void execute(
+        const AIContext& ctx,
+        const PersonalityWeights& weights,
+        const EconomicPlan& econ_plan,
+        const ThreatReport& threats,
+        DecisionEngine& decisions,
+        std::int32_t& out_actions);
+
+    /// Solicita derechos de paso (Derecho de Paso) a naciones neutrales que
+    /// bloquean la ruta terrestre hacia un frente donde quiero participar
+    /// (otra nación de mi coalición/alianza combatiendo, o mi propia guerra).
+    /// Si la propuesta es rechazada, la opción de fuerza se evaluará en la
+    /// declaración de guerra (bonus de puntuación para el bloqueador).
+    void try_right_of_passage(
         const AIContext& ctx,
         const PersonalityWeights& weights,
         const EconomicPlan& econ_plan,
