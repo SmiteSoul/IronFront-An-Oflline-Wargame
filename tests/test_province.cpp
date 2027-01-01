@@ -623,5 +623,59 @@ void test_province_operational_building_management(TestContext& ctx) {
     CHECK(ctx, !sb_loaded.pm.find_parcel(pid, 4U)->occupied);
 }
 
+void test_province_harbor_disabled_isolated_basins(TestContext& ctx) {
+    // Puertos inhabilitados en provincias costeras con cuenca marítima aislada
+    // (Báltico/Atlántico/Mediterráneo/Mar Negro/Canal de Suez = cuenca 1).
+    // Las 3 provincias detectadas en el análisis del escenario Europa 1908:
+    //   id 53  -> cuenca 6 (mar cerrado)
+    //   id 72  -> cuenca 31
+    //   id 143 -> cuenca 32
+    // Ver docs/navegacion_maritima.md, sección "Provincias con puertos inhabilitados".
+
+    // Las 3 provincias aisladas deben estar inhabilitadas.
+    CHECK(ctx, province::harbor_disabled_for_province(53U));
+    CHECK(ctx, province::harbor_disabled_for_province(72U));
+    CHECK(ctx, province::harbor_disabled_for_province(143U));
+
+    // Las provincias costeras con acceso a la cuenca principal NO deben estar
+    // inhabilitadas: ids arbitrarias fuera de la lista.
+    CHECK(ctx, !province::harbor_disabled_for_province(0U));
+    CHECK(ctx, !province::harbor_disabled_for_province(1U));
+    CHECK(ctx, !province::harbor_disabled_for_province(10U));
+    CHECK(ctx, !province::harbor_disabled_for_province(100U));
+    CHECK(ctx, !province::harbor_disabled_for_province(200U));
+    CHECK(ctx, !province::harbor_disabled_for_province(300U));
+    CHECK(ctx, !province::harbor_disabled_for_province(500U));
+
+    // La lista de datos debe contener exactamente las 3 provincias aisladas.
+    CHECK_EQ(ctx, province::kHarborDisabledProvinces.size(), std::size_t{3U});
+    CHECK(ctx, std::find(province::kHarborDisabledProvinces.begin(),
+                         province::kHarborDisabledProvinces.end(), 53U) != province::kHarborDisabledProvinces.end());
+    CHECK(ctx, std::find(province::kHarborDisabledProvinces.begin(),
+                         province::kHarborDisabledProvinces.end(), 72U) != province::kHarborDisabledProvinces.end());
+    CHECK(ctx, std::find(province::kHarborDisabledProvinces.begin(),
+                         province::kHarborDisabledProvinces.end(), 143U) != province::kHarborDisabledProvinces.end());
+
+    // El bloqueo también debe aplicarse en la validación de construcción
+    // (can_build_in_parcel) usando un sandbox: inyectamos una provincia
+    // con id 53 en el mundo y probamos el rechazo del Harbor en parcela 6.
+    ProvinceSandbox sb;
+    CHECK(ctx, sb.init(1914));
+    if (sb.world.provinces.size() > 53U) {
+        // Renombrar una provincia existente (id 53) para identificar el caso.
+        // Si el mapa generado ya tiene esa id, aseguramos costa artificial
+        // para que el único rechazo posible sea el de cuenca aislada.
+        sb.world.provinces[53U].is_coastal = true;
+        const std::uint8_t nation = sb.world.provinces[53U].nation_id;
+        std::string reason;
+        const bool ok = sb.pm.can_build_in_parcel(
+            nation, 53U, 6U, province::BuildingType::Harbor, &reason);
+        CHECK(ctx, !ok);
+        CHECK(ctx, reason.find("aislada") != std::string::npos);
+        // Y el camino directo de MilitarySystem también debe rechazar.
+        CHECK(ctx, !sb.mil.order_harbor_construction(nation, 53U).is_ok());
+    }
+}
+
 } // namespace engine::tests
 

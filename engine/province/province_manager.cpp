@@ -519,6 +519,14 @@ bool ProvinceManager::can_build_in_parcel(
     if (spec.requires_coast && !wp.is_coastal) {
         return reject("Esta provincia interior no tiene costa para construir Puerto.");
     }
+    if (type == BuildingType::Harbor && harbor_disabled_for_province(province_id)) {
+        // Las provincias en kHarborDisabledProvinces spawnean barcos en
+        // cuencas marítimas aisladas, sin ruta hacia las masas principales
+        // (Báltico/Atlántico/Mediterráneo/Mar Negro/Canal de Suez). Se bloquea
+        // la obra para no dar una apariencia falsa de capacidad naval.
+        // Ver docs/navegacion_maritima.md (Provincias con puertos inhabilitados).
+        return reject("Esta provincia no admite Puerto: su cuenca marítima está aislada del océano principal.");
+    }
     const std::int32_t current_day = static_cast<std::int32_t>(
         std::max<std::int64_t>(0, sim_->current_time()) / simulation::kSecondsPerDay) + 1;
     if (current_day < spec.unlock_day) {
@@ -1316,6 +1324,12 @@ core::Error ProvinceManager::rebuild_destroyed_building(
     const BuildingSpec& spec = building_spec(btype);
     if (spec.requires_coast && !world_->provinces[province_id].is_coastal) {
         return fail(core::ErrorCode::InvalidState, "La provincia no es costera.");
+    }
+    if (btype == BuildingType::Harbor && harbor_disabled_for_province(province_id)) {
+        // Puerto inhabilitado por cuenca marítima aislada: no se permite ni
+        // construir ni reconstruir. Ver docs/navegacion_maritima.md.
+        return fail(core::ErrorCode::InvalidState,
+                    "Esta provincia no admite Puerto: su cuenca marítima está aislada del océano principal.");
     }
     const std::int32_t current_day = static_cast<std::int32_t>(
         std::max<std::int64_t>(0, sim_->current_time()) / simulation::kSecondsPerDay) + 1;

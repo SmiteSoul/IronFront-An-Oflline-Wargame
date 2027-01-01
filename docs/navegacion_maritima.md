@@ -66,3 +66,99 @@ Suite estricta nativa (`-std=c++17 -O2 -Wall -Wextra -Wpedantic -Wshadow -Wconve
   8. Transporte con tropas embarcadas navegando por agua, bloqueo de desembarco en alta mar, atraque en puerto, desembarco y captura.
   9. Reconstrucción limpia del grafo naval tras regenerar mapas procedurales con distintas semillas.
   10. Movimiento terrestre intacto utilizando exclusivamente el grafo de provincias.
+
+## 5. Provincias con puertos inhabilitados (cuencas aisladas)
+
+**Motivo.** Existe un subconjunto de provincias costeras donde, aunque técnicamente
+se cumple las condiciones para construir un puerto (`requires_coast` satisfecho,
+provincia `is_coastal`, parcela costera/muelle 6 disponible), **los barcos que
+spawnean en esa provincia quedan atrapados en una cuenca marítima aislada**: no
+existe ruta naval (en el grafo `NavalGraph`) hacia las masas marítimas principales
+del escenario Europa 1908 — **Báltico, Atlántico, Mediterráneo, Mar Negro y
+Canal de Suez**. En el grafo, las cinco masas principales pertenecen a la misma
+cuenca conectada (`water_component = 1`). Una provincia cuyo puerto caiga en
+otra cuenca (`water_component ≠ 1`) no tiene acceso a ese océano unificado.
+
+**Consecuencia.** Construir un puerto allí daría una **apariencia falsa de
+capacidad naval**: el jugador construiría el puerto, los barcos aparecerían en
+el mapa, pero no podrían salir de la cuenca aislada ni llegar a ningún océano
+principal. Por eso el puerto está **inhabilitado** para esas provincias.
+
+### 5.1 Análisis de detección
+
+Se reconstruyó el `NavalGraph` exactamente como lo hace `MilitarySystem`
+(`naval_graph_.build(world, extra_land, 16)` en `engine/military/military_system.cpp`,
+con `neighbor_land_mask` como máscara de tierra extra) sobre el escenario Europa
+1908 (mapa 960x490, 146 provincias, 30 naciones).
+
+| Masa marítima principal | bbox geográfico (lon/lat) | `water_component` |
+|---|---|---|
+| Báltico | 11–24 E, 54–66 N | 1 |
+| Atlántico | 12 W–5 E, 45–60 N | 1 |
+| Mediterráneo | 5 W–25 E, 30–45 N | 1 |
+| Mar Negro | 28–44 E, 41–47 N | 1 |
+| Canal de Suez | 31–34 E, 29–32 N | 1 |
+
+**Todas las masas principales mapean a la misma cuenca (1)**: están conectadas
+entre sí por estrechos navegables y conforman un océano único navegable.
+
+De las **97 provincias costeras** totales:
+
+- **94** tienen acceso a la cuenca principal (`water_component = 1`) → puerto válido.
+- **3** tienen su puerto en una cuenca aislada → **puerto inhabilitado**:
+
+### 5.2 Provincias con puerto inhabilitado
+
+| ID | Provincia | Nación | Puerto | `water_component` | Tipo de cuenca |
+|---|---|---|---|---|---|
+| **53** | Moscovia central (auxiliar) | Imperio ruso | puerto 1135 | **6** | Mar cerrado (`is_closed_sea`), estrecho |
+| **72** | Mesopotamia / Frontera árabe (auxiliar) | Imperio otomano | puerto 1159 | **31** | Cuenca aislada (sin `is_closed_sea`) |
+| **143** | Hiyaz septentrional (auxiliar) | Imperio otomano | puerto 1233 | **32** | Cuenca aislada (sin `is_closed_sea`) |
+
+- **Provincia 53** — su puerto cae en la cuenca **6**, un mar cerrado. Los barcos
+  que spawnean ahí quedan atrapados en ese cuerpo de agua interior, sin conexión
+  con el océano principal.
+- **Provincias 72 y 143** — sus puertos caen en las cuencas **31** y **32**,
+  separadas por tierra y sin aristas que las vinculen al océano conectado (cuenca 1).
+
+### 5.3 Implementación del bloqueo
+
+La inhabilitación se aplica en **dos puntos de validación** para que no exista
+ningún camino por el que se pueda construir (ni reconstruir) un puerto en estas
+provincias:
+
+1. **`ProvinceManager::can_build_in_parcel`** (`engine/province/province_manager.cpp`):
+   rechaza la orden de construcción con el mensaje
+   `"Esta provincia no admite Puerto: su cuenca marítima está aislada del océano principal."`
+2. **`MilitarySystem::order_harbor_construction`** y el camino delegado
+   `start_delegated_infra_from_queue` (`engine/military/military_system.cpp`):
+   rechazan la orden con un `ErrorCode::InvalidState` y el mismo motivo.
+
+La lista de provincias inhabilitadas se define en
+**`engine/province/province_types.hpp`**:
+
+- `kHarborDisabledProvinces = {53, 72, 143}` — constante de datos.
+- `harbor_disabled_for_province(province_id)` — lógica de consulta usada por
+  ambos puntos de validación.
+
+**Reconstrucción**: si una de estas provincias llegara a tener un puerto
+destruido (por ejemplo, por un evento previo), la reconstrucción también se
+bloquea en `ProvinceManager` para mantener la coherencia del estado.
+
+### 5.4 Cómo detectar futuras incidencias
+
+Si se regenera el escenario (o cambia el mapa), el análisis se puede repetir con
+una herramienta que:
+
+1. Carga el escenario (IFGEO001 / Europa 1908) con `build_real_world_map`.
+2. Construye el `NavalGraph` con la misma invocación que `MilitarySystem`
+   (`build(world, &ctx.neighbor_land_mask, 16)`).
+3. Identifica las masas principales (Báltico, Atlántico, Mediterráneo, Mar Negro,
+   Canal de Suez) y su cuenca `water_component` común (la cuenca conectada).
+4. Para cada provincia costera, revisa el `water_component` de sus nodos de
+   puerto (`ports_for_province`). Cualquier provincia cuyo puerto no pertenezca
+   a la cuenca principal está aislada y su puerto debería inhabilitarse.
+
+**Nota**: el grafo naval se construye una sola vez durante la inicialización de
+`MilitarySystem`. La cuenca aislada de un puerto se refleja en el campo
+`NavalNode::water_component` de cada nodo de puerto.
