@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "engine/persistence/binary_codec.hpp"
+#include "engine/province/province_types.hpp"
 #include "engine/time/clock.hpp"
 
 namespace engine::military {
@@ -6280,6 +6281,16 @@ core::Error MilitarySystem::order_harbor_construction(
     if (!prov.is_coastal) {
         return core::Error::make(core::ErrorCode::InvalidState, "Solo las provincias costeras admiten puertos");
     }
+    if (province::harbor_disabled_for_province(province_id)) {
+        // Provincias costeras con cuenca marítima AISLADA: spawnean barcos en
+        // un cuerpo de agua sin ruta hacia las masas principales (Báltico,
+        // Atlántico, Mediterráneo, Mar Negro, Canal de Suez). El puerto se
+        // inhabilita para no dar una apariencia falsa de capacidad naval.
+        // Ver docs/navegacion_maritima.md (Provincias con puertos inhabilitados).
+        return core::Error::make(
+            core::ErrorCode::InvalidState,
+            "Esta provincia no admite Puerto: su cuenca marítima está aislada del océano principal");
+    }
     ProvinceInfrastructure& pi = infra_[province_id];
     if (pi.has_harbor || pi.harbor_building) {
         return core::Error::make(core::ErrorCode::InvalidState, "El puerto ya existe o está en obra");
@@ -6346,6 +6357,13 @@ core::Error MilitarySystem::start_delegated_infra_from_queue(
     }
     if (!prov.is_coastal) {
         return core::Error::make(core::ErrorCode::InvalidState, "Solo las provincias costeras admiten puertos");
+    }
+    if (kind == InfrastructureType::Harbor && province::harbor_disabled_for_province(province_id)) {
+        // Provincias costeras con cuenca marítima AISLADA: el puerto se
+        // inhabilita aunque tenga muelle costero. Ver docs/navegacion_maritima.md.
+        return core::Error::make(
+            core::ErrorCode::InvalidState,
+            "Esta provincia no admite Puerto: su cuenca marítima está aislada del océano principal");
     }
     if (pi.has_harbor || pi.harbor_building) {
         return core::Error::make(core::ErrorCode::InvalidState, "El puerto ya existe o está en obra");
