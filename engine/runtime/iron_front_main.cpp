@@ -9433,8 +9433,83 @@ void run_benchmark(IronFrontApp& app) {
         out += line; out += "\n";
     }
 
-    // ---- C) Renderizado (PixelRenderer fresco, como el benchmark standalone) ----
+    // ---- C) Renderizado (throughput de sprites) ----
+    // En WASM: NO crear un segundo PixelRenderer (crea una segunda ventana SDL
+    // y corrupto el contexto gráfico del juego -> memory access out of bounds).
+    // Se mide el throughput de copia de sprites con el renderer del juego ya
+    // existente (SDL_RenderCopy, la operación que realiza draw_world_sprite).
+    // En nativo: PixelRenderer fresco, como el benchmark standalone.
     out += "\n[C] RENDERIZADO — throughput de sprites\n";
+    const std::vector<int> counts = {1000, 2000, 5000};
+    std::snprintf(line, sizeof(line), "  %10s  %14s  %8s  %10s  %6s  %6s",
+                  "sprites", "ms/frame", "FPS", "draw_calls", "drawn", "culled");
+    out += line; out += "\n";
+#if defined(__EMSCRIPTEN__)
+    if (app.renderer != nullptr) {
+        // Textura de 64x64 ARGB32 sobre el renderer del juego.
+        SDL_Texture* tex = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_ARGB8888,
+                                             SDL_TEXTUREACCESS_STATIC, 64, 64);
+        if (tex != nullptr) {
+            std::vector<std::uint8_t> pixels(64 * 64 * 4, 0);
+            for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) {
+                pixels[i] = 200; pixels[i + 1] = 160; pixels[i + 2] = 80; pixels[i + 3] = 255;
+            }
+            if (SDL_UpdateTexture(tex, nullptr, pixels.data(), 64 * 4) == 0) {
+                const SDL_Rect dst{0, 0, 64, 64};
+                for (int n : counts) {
+                    const int iters = std::max(10, n / 500);
+                    double total_ms = 0.0;
+                    std::uint32_t calls = 0;
+                    for (int it = 0; it < iters; ++it) {
+                        const std::uint64_t t0 = platform::get_monotonic_time_ns();
+                        SDL_RenderClear(app.renderer);
+                        for (int i = 0; i < n; ++i) {
+                            SDL_RenderCopy(app.renderer, tex, nullptr, &dst);
+                        }
+                        SDL_RenderPresent(app.renderer);
+                        const std::uint64_t t1 = platform::get_monotonic_time_ns();
+                        total_ms += static_cast<double>(t1 - t0) / 1000000.0;
+                        calls = static_cast<std::uint32_t>(n);
+                    }
+                    const double avg = total_ms / static_cast<double>(iters);
+                    const double fps = avg > 0.0 ? 1000.0 / avg : 0.0;
+                    std::snprintf(line, sizeof(line), "  %10d  %14.3f  %8.1f  %10u  %6u  %6u",
+                                  n, avg, fps, calls, 0, 0);
+                    out += line; out += "\n";
+                }
+                // Objetivo: 1000 copias/frame a 60 FPS (16.67 ms/frame).
+                {
+                    const int n = 1000;
+                    double total_ms = 0.0;
+                    const int iters = 30;
+                    for (int it = 0; it < iters; ++it) {
+                        const std::uint64_t t0 = platform::get_monotonic_time_ns();
+                        SDL_RenderClear(app.renderer);
+                        for (int i = 0; i < n; ++i) {
+                            SDL_RenderCopy(app.renderer, tex, nullptr, &dst);
+                        }
+                        SDL_RenderPresent(app.renderer);
+                        const std::uint64_t t1 = platform::get_monotonic_time_ns();
+                        total_ms += static_cast<double>(t1 - t0) / 1000000.0;
+                    }
+                    const double avg = total_ms / static_cast<double>(iters);
+                    const double fps = avg > 0.0 ? 1000.0 / avg : 0.0;
+                    const bool ok = avg <= 16.67;
+                    std::snprintf(line, sizeof(line), "  OBJETIVO 1000 sprites: %.3f ms/frame, %.1f FPS -> %s",
+                                  avg, fps, ok ? "OK (60 FPS)" : "Por encima del presupuesto");
+                    out += line; out += "\n";
+                }
+            } else {
+                out += "  RENDER_SKIPPED: no se pudo update la textura de prueba.\n";
+            }
+            SDL_DestroyTexture(tex);
+        } else {
+            out += "  RENDER_SKIPPED: no se pudo crear la textura de prueba.\n";
+        }
+    } else {
+        out += "  RENDER_SKIPPED: renderer del juego no disponible.\n";
+    }
+#else
     graphics::RendererConfig cfg = {};
     cfg.internal_width = 640;
     cfg.internal_height = 360;
@@ -9453,12 +9528,9 @@ void run_benchmark(IronFrontApp& app) {
             cam.set_zoom(6);
             cam.set_position(0.0f, 0.0f);
             constexpr int kWorldSpan = 4096;
-            const std::vector<int> counts = {1000, 2000, 5000};
-            std::snprintf(line, sizeof(line), "  %10s  %14s  %8s  %10s  %6s  %6s",
-                          "sprites", "ms/frame", "FPS", "draw_calls", "drawn", "culled");
-            out += line; out += "\n";
+            std::vector<std::pair<float, float>> pos;
             for (int n : counts) {
-                std::vector<std::pair<float, float>> pos;
+                pos.clear();
                 pos.reserve(static_cast<std::size_t>(n));
                 for (int i = 0; i < n; ++i) {
                     const float x = static_cast<float>((i * 53) % kWorldSpan) - static_cast<float>(kWorldSpan) / 2.0f;
@@ -9487,10 +9559,9 @@ void run_benchmark(IronFrontApp& app) {
                 out += line; out += "\n";
             }
             // Objetivo mínimo: 1000 sprites a 60 FPS (16.67 ms/frame).
-            constexpr int kTarget = 1000;
-            std::vector<std::pair<float, float>> pos;
-            pos.reserve(static_cast<std::size_t>(kTarget));
-            for (int i = 0; i < kTarget; ++i) {
+            pos.clear();
+            pos.reserve(1000);
+            for (int i = 0; i < 1000; ++i) {
                 const float x = static_cast<float>((i * 53) % kWorldSpan) - static_cast<float>(kWorldSpan) / 2.0f;
                 const float y = static_cast<float>((i * 31) % kWorldSpan) - static_cast<float>(kWorldSpan) / 2.0f;
                 pos.emplace_back(x, y);
@@ -9520,6 +9591,7 @@ void run_benchmark(IronFrontApp& app) {
     } else {
         out += "  RENDER_SKIPPED: no se pudo init el PixelRenderer de benchmark.\n";
     }
+#endif
 
     out += "\nPresiona ESCAPE o CERRAR para volver al menú.";
     app.benchmark_results = out;
