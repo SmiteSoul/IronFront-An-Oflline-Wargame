@@ -9599,6 +9599,31 @@ void run_benchmark(IronFrontApp& app) {
 
     out += "\nPresiona ESCAPE o CERRAR para volver al menú.";
     app.benchmark_results = out;
+
+    // Descargar el .txt con los resultados (solo WASM). Se escribe en MEMFS
+    // con stdio (fopen/fwrite) y luego se dispara un download via JS.
+#if defined(__EMSCRIPTEN__)
+    {
+        const char* kOutPath = "/benchmark_iron_front.txt";
+        std::FILE* f = std::fopen(kOutPath, "wb");
+        if (f != nullptr) {
+            const std::size_t wr = std::fwrite(out.data(), 1U, out.size(), f);
+            std::fclose(f);
+            if (wr == out.size()) {
+                out += "\nResultados descargados: ironfront_benchmark.txt\n";
+                app.benchmark_results = out;
+                emscripten_run_script(
+                    "var __d=FS.readFile('/benchmark_iron_front.txt',{encoding:'utf8'});"
+                    "var __b=new Blob([__d],{type:'text/plain'});"
+                    "var __a=document.createElement('a');"
+                    "__a.href=URL.createObjectURL(__b);"
+                    "__a.download='ironfront_benchmark.txt';"
+                    "document.body.appendChild(__a);__a.click();"
+                    "setTimeout(function(){URL.revokeObjectURL(__a.href);__a.remove();},200);");
+            }
+        }
+    }
+#endif
     delete bw;
 }
 
