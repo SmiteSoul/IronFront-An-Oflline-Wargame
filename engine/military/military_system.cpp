@@ -605,6 +605,14 @@ core::Error MilitarySystem::order_unit_production(
         return core::Error::make(core::ErrorCode::InvalidState,
                                  "Las unidades navales requieren un puerto marítimo navegable");
     }
+    if (province::harbor_disabled_for_province(province_id) && province::is_naval_unit_type(type)) {
+        // Provincias con cuenca marítima AISLADA (sin ruta al océano principal):
+        // no se permite producir ni spawnear buques. Ver
+        // docs/navegacion_maritima.md (Provincias con puertos inhabilitados).
+        return core::Error::make(
+            core::ErrorCode::InvalidState,
+            "Esta provincia no admite buques: su cuenca marítima está aislada del océano principal");
+    }
     if (type == UnitType::RailroadGun) {
         const bool has_rail = (province_id < infra_.size() && infra_[province_id].has_railroad) &&
                               (rail_active_fn_ == nullptr || rail_active_fn_(rail_active_ctx_, province_id));
@@ -739,6 +747,13 @@ core::Error MilitarySystem::spawn_units_direct(
          naval_graph_.primary_port_for_province(province_id) == kInvalidNavalNode)) {
         return core::Error::make(core::ErrorCode::InvalidState,
                                  "Unidad naval requiere provincia costera con puerto navegable");
+    }
+    if (province::harbor_disabled_for_province(province_id) && province::is_naval_unit_type(type)) {
+        // Provincias con cuenca marítima AISLADA: no se permite spawnear buques.
+        // Ver docs/navegacion_maritima.md (Provincias con puertos inhabilitados).
+        return core::Error::make(
+            core::ErrorCode::InvalidState,
+            "Esta provincia no admite buques: su cuenca marítima está aislada del océano principal");
     }
 
     std::uint32_t army_id = kInvalidMilitaryId;

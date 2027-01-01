@@ -235,6 +235,10 @@ bool nation_can_recruit_unit_at(
         (!pr.is_coastal || ctx.mil->naval_graph().primary_port_for_province(province_id) == military::kInvalidNavalNode)) {
         return false;
     }
+    if (province::is_naval_unit_type(ut) && province::harbor_disabled_for_province(province_id)) {
+        // Provincias con cuenca marítima AISLADA: la IA no reclutará buques.
+        return false;
+    }
     if (ctx.pm != nullptr) {
         const auto& req = province::unit_tech_requirement(ut);
         const std::int32_t current_day = static_cast<std::int32_t>(

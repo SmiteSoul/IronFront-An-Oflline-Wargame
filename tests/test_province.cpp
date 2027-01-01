@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -27,13 +28,17 @@ struct ProvinceSandbox {
     ai::AIManager ai;
     province::ProvinceManager pm;
 
-    bool init(std::int32_t start_year, std::uint64_t seed = 8443ULL, bool boost_res = true) {
+    bool init(std::int32_t start_year, std::uint64_t seed = 8443ULL, bool boost_res = true,
+              std::function<void(world::WorldMap&)> mutate_world = nullptr) {
         world::GenerationParams gp;
         gp.seed = seed;
         gp.width = 640;
         gp.height = 304;
         if (!world::generate_world(gp, world).is_ok()) {
             return false;
+        }
+        if (mutate_world) {
+            mutate_world(world);
         }
         simulation::SimulationConfig sc;
         sc.start_date = simulation::WorldDate{start_year, 1, 1, 0, 0, 0};
@@ -657,15 +662,29 @@ void test_province_harbor_disabled_isolated_basins(TestContext& ctx) {
                          province::kHarborDisabledProvinces.end(), 143U) != province::kHarborDisabledProvinces.end());
 
     // El bloqueo también debe aplicarse en la validación de construcción
-    // (can_build_in_parcel) usando un sandbox: inyectamos una provincia
-    // con id 53 en el mundo y probamos el rechazo del Harbor en parcela 6.
+    // (can_build_in_parcel) usando un sandbox: inyectamos provincias
+    // ficticias hasta tener id 53, costera y de nación 0, para identificar
+    // el caso. El único rechazo posible para Harbor/buques es la cuenca aislada.
     ProvinceSandbox sb;
-    CHECK(ctx, sb.init(1914));
+    auto inject_province_53 = [](world::WorldMap& w) {
+        while (w.provinces.size() <= 53U) {
+            const std::size_t n = w.provinces.size();
+            world::Province p;
+            p.id = static_cast<std::uint16_t>(n);
+            p.name = "Provincia inyectada " + std::to_string(n);
+            p.nation_id = 0U;
+            p.landmass_id = 1U;
+            p.center_x = 100.0f + static_cast<float>(n);
+            p.center_y = 100.0f;
+            p.is_coastal = true;
+            w.provinces.push_back(p);
+            if (!w.nations.empty()) {
+                w.nations[0].provinces.push_back(p.id);
+            }
+        }
+    };
+    CHECK(ctx, sb.init(1914, 8443ULL, true, inject_province_53));
     if (sb.world.provinces.size() > 53U) {
-        // Renombrar una provincia existente (id 53) para identificar el caso.
-        // Si el mapa generado ya tiene esa id, aseguramos costa artificial
-        // para que el único rechazo posible sea el de cuenca aislada.
-        sb.world.provinces[53U].is_coastal = true;
         const std::uint8_t nation = sb.world.provinces[53U].nation_id;
         std::string reason;
         const bool ok = sb.pm.can_build_in_parcel(
@@ -674,6 +693,32 @@ void test_province_harbor_disabled_isolated_basins(TestContext& ctx) {
         CHECK(ctx, reason.find("aislada") != std::string::npos);
         // Y el camino directo de MilitarySystem también debe rechazar.
         CHECK(ctx, !sb.mil.order_harbor_construction(nation, 53U).is_ok());
+
+        // INHALITACIÓN DE BUQUES: producción y spawn de unidades navales
+        // (Transport, Submarine, Cruiser, Battleship) también rechazados.
+        for (military::UnitType ut : {
+                 military::UnitType::Transport,
+                 military::UnitType::Submarine,
+                 military::UnitType::Cruiser,
+                 military::UnitType::Battleship}) {
+            CHECK(ctx, province::is_naval_unit_type(ut));
+            CHECK(ctx, !sb.mil.order_unit_production(nation, 53U, ut, 1).is_ok());
+            std::int64_t eff_time = 0;
+            const char* recruit_reason = nullptr;
+            CHECK(ctx, !sb.pm.can_recruit_unit_in_province(
+                nation, 53U, ut, 60, eff_time, &recruit_reason));
+            CHECK(ctx, recruit_reason != nullptr);
+            CHECK(ctx, std::string(recruit_reason).find("aislada") != std::string::npos);
+            // Spawn directo también bloqueado.
+            std::uint32_t army_id = 0U;
+            CHECK(ctx, !sb.mil.spawn_units_direct(nation, 53U, ut, 1, &army_id).is_ok());
+        }
+        // Unidades terrestres NO se bloquean.
+        CHECK(ctx, !province::is_naval_unit_type(military::UnitType::Infantry));
+        CHECK(ctx, !province::is_naval_unit_type(military::UnitType::Cavalry));
+        CHECK(ctx, !province::is_naval_unit_type(military::UnitType::Artillery));
+        CHECK(ctx, !province::is_naval_unit_type(military::UnitType::Tank));
+        CHECK(ctx, !province::is_naval_unit_type(military::UnitType::Fighter));
     }
 }
 
