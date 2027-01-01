@@ -178,8 +178,16 @@ inline void draw_crescent_star(SDL_Renderer* r, int cx, int cy, int rad,
 
 } // namespace flag_detail
 
+/// Gancho opcional para redirigir draw_flag_1908 al escenario activo (p. ej. 1920).
+using FlagOverrideFn = void (*)(SDL_Renderer*, int, int, int, int, std::uint32_t) noexcept;
+
+inline FlagOverrideFn& active_flag_override() noexcept {
+    static FlagOverrideFn fn = nullptr;
+    return fn;
+}
+
 /// Renderiza banderas históricas auténticas de 1908 mediante primitivas SDL2 nítidas.
-inline void draw_flag_1908(SDL_Renderer* r, int x, int y, int w, int h, std::uint32_t nation_idx) noexcept {
+inline void draw_flag_1908_raw(SDL_Renderer* r, int x, int y, int w, int h, std::uint32_t nation_idx) noexcept {
     if (r == nullptr || w <= 2 || h <= 2) return;
     using namespace flag_detail;
 
@@ -368,6 +376,14 @@ inline void draw_flag_1908(SDL_Renderer* r, int x, int y, int w, int h, std::uin
     SDL_SetRenderDrawColor(r, 20, 22, 24, 255);
     const SDL_Rect border{x, y, w, h};
     SDL_RenderDrawRect(r, &border);
+}
+
+inline void draw_flag_1908(SDL_Renderer* r, int x, int y, int w, int h, std::uint32_t nation_idx) noexcept {
+    if (FlagOverrideFn fn = active_flag_override(); fn != nullptr) {
+        fn(r, x, y, w, h, nation_idx);
+        return;
+    }
+    draw_flag_1908_raw(r, x, y, w, h, nation_idx);
 }
 
 } // namespace engine::runtime

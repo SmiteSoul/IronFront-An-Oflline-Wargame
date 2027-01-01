@@ -196,8 +196,8 @@ private:
     std::size_t seen_count_ = 0;
 
     // Estado previo compacto para detectar caídas de capital e insolvencias fiscales sin repetir.
-    std::array<std::uint16_t, 32> last_known_capital_ = {};
-    std::array<std::uint8_t, 32> last_known_insolvency_ = {};
+    std::array<std::uint16_t, 64> last_known_capital_ = {};
+    std::array<std::uint8_t, 64> last_known_insolvency_ = {};
     bool campaign_end_reported_ = false;
     std::int32_t last_ranking_day_key_ = -1;
 

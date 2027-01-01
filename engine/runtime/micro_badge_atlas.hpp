@@ -22,7 +22,7 @@ class MicroBadgeAtlas {
 public:
     static constexpr int kMiniFlagW = 10;
     static constexpr int kMiniFlagH = 7;
-    static constexpr int kMaxFlagNations = 30;
+    static constexpr int kMaxFlagNations = 64;
     static constexpr int kUnitIconSize = 8;
     static constexpr int kUnitIconCount = 13;
     static constexpr int kGlyphCellW = 5;
@@ -45,6 +45,98 @@ public:
         build_glyph_atlas(renderer);
         initialized_ = (unit_icons_tex_ != nullptr || mini_flags_tex_ != nullptr || glyph_tex_ != nullptr);
         return initialized_;
+    }
+
+    void rebuild_mini_flags_1908(SDL_Renderer* renderer) noexcept {
+        if (renderer == nullptr) return;
+        if (mini_flags_tex_ != nullptr) {
+            SDL_DestroyTexture(mini_flags_tex_);
+            mini_flags_tex_ = nullptr;
+        }
+        build_mini_flag_atlas(renderer);
+    }
+
+    void rebuild_mini_flags_1920(SDL_Renderer* renderer, const std::vector<std::uint8_t>& nation_def_ids) noexcept {
+        if (renderer == nullptr) return;
+        if (mini_flags_tex_ != nullptr) {
+            SDL_DestroyTexture(mini_flags_tex_);
+            mini_flags_tex_ = nullptr;
+        }
+        const int w = kMaxFlagNations * kMiniFlagW;
+        const int h = kMiniFlagH;
+        std::vector<std::uint32_t> px(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0U);
+        for (int n = 0; n < kMaxFlagNations; ++n) {
+            const int ox = n * kMiniFlagW;
+            const std::uint8_t def_id = (static_cast<std::size_t>(n) < nation_def_ids.size())
+                ? nation_def_ids[static_cast<std::size_t>(n)]
+                : static_cast<std::uint8_t>(n);
+            switch (def_id) {
+                case 0:  h_tri(px, w, ox, 24, 24, 26, 204, 34, 42, 238, 194, 44); break; // Weimar
+                case 1:  fill_px(px, w, ox, 0, 0, 10, 7, 186, 24, 30); fill_px(px, w, ox, 0, 0, 10, 2, 242, 242, 240); fill_px(px, w, ox, 4, 3, 2, 2, 58, 146, 208); break; // Baviera
+                case 2:  h_tri(px, w, ox, 26, 62, 146, 242, 242, 240, 22, 22, 24); break; // Sarre
+                case 3:  fill_px(px, w, ox, 0, 0, 10, 7, 192, 26, 36); fill_px(px, w, ox, 2, 1, 2, 1, 236, 194, 52); fill_px(px, w, ox, 2, 3, 2, 2, 246, 244, 238); break; // Danzig
+                case 4:  h_tri(px, w, ox, 198, 32, 38, 244, 244, 240, 198, 32, 38); break; // Austria
+                case 5:  fill_px(px, w, ox, 0, 0, 10, 3, 244, 244, 240); fill_px(px, w, ox, 0, 3, 10, 4, 204, 34, 42); fill_px(px, w, ox, 0, 1, 4, 5, 24, 62, 138); break; // Checoslovaquia
+                case 6:  h_tri(px, w, ox, 198, 34, 40, 244, 244, 240, 52, 134, 70); break; // Hungría
+                case 7:  fill_px(px, w, ox, 0, 0, 10, 3, 244, 244, 242); fill_px(px, w, ox, 0, 3, 10, 4, 206, 34, 48); break; // Polonia
+                case 8:  fill_px(px, w, ox, 0, 0, 10, 7, 184, 24, 28); fill_px(px, w, ox, 1, 1, 3, 2, 236, 192, 54); break; // RSFSR
+                case 9:  nordic(px, w, ox, 236, 198, 52, 34, 88, 168, true); break; // Ingria
+                case 10: h_tri(px, w, ox, 38, 114, 198, 22, 22, 26, 244, 244, 242); break; // Estonia
+                case 11: h_tri(px, w, ox, 240, 194, 46, 38, 126, 72, 194, 40, 44); break; // Lituania
+                case 12: h_tri(px, w, ox, 244, 244, 242, 204, 38, 44, 244, 244, 242); break; // Bielorrusia
+                case 13: fill_px(px, w, ox, 0, 0, 10, 3, 28, 96, 184); fill_px(px, w, ox, 0, 3, 10, 4, 242, 206, 46); break; // Ucrania
+                case 14: fill_px(px, w, ox, 0, 0, 10, 7, 22, 22, 26); fill_px(px, w, ox, 4, 2, 2, 3, 236, 230, 212); break; // Majnovia
+                case 15: fill_px(px, w, ox, 0, 0, 10, 7, 56, 146, 204); fill_px(px, w, ox, 1, 1, 2, 2, 238, 196, 52); break; // Crimea
+                case 16: h_tri(px, w, ox, 34, 88, 168, 176, 42, 92, 48, 134, 68); break; // Kubán
+                case 17: fill_px(px, w, ox, 0, 0, 10, 7, 146, 28, 42); fill_px(px, w, ox, 0, 0, 3, 2, 24, 24, 26); fill_px(px, w, ox, 0, 2, 3, 2, 244, 244, 240); break; // Georgia
+                case 18: nordic(px, w, ox, 244, 244, 242, 28, 76, 152, false); break; // Finlandia
+                case 19: fill_px(px, w, ox, 0, 0, 10, 7, 192, 22, 32); fill_px(px, w, ox, 3, 2, 2, 3, 246, 244, 240); break; // Otomano
+                case 20: fill_px(px, w, ox, 0, 0, 10, 7, 184, 30, 34); fill_px(px, w, ox, 3, 2, 2, 3, 242, 206, 78); break; // Ankara
+                case 21: v_tri(px, w, ox, 24, 58, 146, 242, 242, 240, 204, 34, 42); break; // Francia
+                case 22: union_jack_mini(px, w, ox, 10, 7); break; // Reino Unido
+                case 23: v_tri(px, w, ox, 30, 144, 72, 244, 244, 242, 236, 134, 42); break; // Irlanda
+                case 24: v_tri(px, w, ox, 34, 136, 68, 242, 242, 240, 204, 38, 44); break; // Italia
+                case 25: h_tri(px, w, ox, 24, 36, 86, 224, 184, 54, 142, 28, 42); break; // Fiume
+                case 26: fill_px(px, w, ox, 0, 0, 10, 2, 196, 26, 36); fill_px(px, w, ox, 0, 2, 10, 3, 238, 196, 34); fill_px(px, w, ox, 0, 5, 10, 2, 196, 26, 36); break; // España
+                case 27: fill_px(px, w, ox, 0, 0, 4, 7, 28, 118, 56); fill_px(px, w, ox, 4, 0, 6, 7, 204, 32, 38); fill_px(px, w, ox, 3, 2, 2, 3, 236, 196, 52); break; // Portugal
+                case 28: v_tri(px, w, ox, 24, 24, 26, 240, 204, 46, 204, 34, 42); break; // Bélgica
+                case 29: h_tri(px, w, ox, 194, 34, 42, 244, 244, 240, 32, 74, 152); break; // Países Bajos
+                case 30: h_tri(px, w, ox, 206, 40, 46, 244, 244, 240, 62, 164, 218); break; // Luxemburgo
+                case 31: fill_px(px, w, ox, 0, 0, 10, 7, 204, 28, 34); fill_px(px, w, ox, 4, 1, 2, 5, 246, 246, 244); fill_px(px, w, ox, 3, 2, 4, 3, 246, 246, 244); break; // Suiza
+                case 32: nordic(px, w, ox, 198, 28, 38, 246, 246, 244, false); break; // Dinamarca
+                case 33: nordic(px, w, ox, 192, 26, 42, 20, 48, 122, true); break; // Noruega
+                case 34: nordic(px, w, ox, 24, 96, 174, 244, 204, 38, false); break; // Suecia
+                case 35: h_tri(px, w, ox, 26, 62, 148, 244, 244, 240, 198, 34, 42); break; // Yugoslavia
+                case 36: v_tri(px, w, ox, 26, 56, 146, 242, 206, 46, 204, 36, 42); break; // Rumanía
+                case 37: fill_px(px, w, ox, 0, 0, 10, 7, 24, 88, 174); fill_px(px, w, ox, 0, 3, 10, 1, 246, 246, 244); fill_px(px, w, ox, 4, 0, 2, 7, 246, 246, 244); break; // Grecia
+                case 38: h_tri(px, w, ox, 244, 244, 242, 34, 138, 92, 208, 38, 44); break; // Bulgaria
+                case 39: fill_px(px, w, ox, 0, 0, 10, 7, 186, 28, 34); fill_px(px, w, ox, 4, 2, 2, 3, 24, 24, 26); break; // Albania
+                case 40: v_tri(px, w, ox, 198, 36, 42, 36, 134, 68, 28, 66, 148); fill_px(px, w, ox, 4, 2, 2, 3, 246, 246, 242); break; // Argelia libre
+                case 41: v_tri(px, w, ox, 204, 34, 42, 244, 244, 240, 24, 58, 146); fill_px(px, w, ox, 4, 2, 2, 3, 204, 34, 42); fill_px(px, w, ox, 4, 3, 2, 1, 246, 246, 244); break; // Túnez invertida+cruz
+                case 42: fill_px(px, w, ox, 0, 0, 10, 7, 168, 24, 34); fill_px(px, w, ox, 4, 2, 2, 3, 38, 136, 68); break; // Marruecos
+                case 43: fill_px(px, w, ox, 0, 0, 10, 7, 26, 122, 62); fill_px(px, w, ox, 3, 2, 2, 3, 246, 246, 242); break; // Egipto
+                case 44: fill_px(px, w, ox, 0, 0, 10, 7, 244, 242, 236); fill_px(px, w, ox, 4, 1, 2, 5, 28, 76, 164); fill_px(px, w, ox, 1, 5, 8, 1, 192, 112, 42); break; // Chipre libre
+                case 45: fill_px(px, w, ox, 0, 0, 5, 7, 198, 28, 36); fill_px(px, w, ox, 5, 0, 5, 7, 244, 244, 240); fill_px(px, w, ox, 4, 2, 2, 3, 228, 188, 52); break; // Malta libre
+                case 46: fill_px(px, w, ox, 0, 0, 10, 7, 42, 146, 198); fill_px(px, w, ox, 4, 2, 2, 3, 34, 134, 62); break; // Tripolitania
+                case 47: fill_px(px, w, ox, 0, 0, 10, 7, 22, 24, 28); fill_px(px, w, ox, 3, 2, 2, 3, 246, 246, 242); break; // Cirenaica
+                case 48: h_tri(px, w, ox, 24, 24, 26, 244, 244, 240, 34, 128, 62); fill_px(px, w, ox, 0, 0, 3, 7, 198, 32, 38); break; // Siria
+                case 49: h_tri(px, w, ox, 24, 24, 26, 244, 244, 240, 34, 128, 62); fill_px(px, w, ox, 0, 0, 2, 7, 188, 32, 38); break; // Irak
+                case 50: h_tri(px, w, ox, 24, 24, 26, 244, 244, 240, 34, 128, 62); fill_px(px, w, ox, 0, 1, 3, 5, 198, 32, 38); break; // Palestina
+                case 51: h_tri(px, w, ox, 224, 192, 92, 34, 106, 178, 176, 46, 44); break; // Sinaí
+                case 52: h_tri(px, w, ox, 24, 24, 26, 34, 128, 62, 244, 244, 240); fill_px(px, w, ox, 0, 1, 3, 5, 176, 24, 34); break; // Hiyaz
+                case 53: fill_px(px, w, ox, 0, 0, 10, 3, 242, 240, 234); fill_px(px, w, ox, 0, 3, 10, 4, 28, 28, 32); fill_px(px, w, ox, 0, 0, 3, 7, 218, 182, 56); break; // Memel
+                case 54: fill_px(px, w, ox, 0, 0, 10, 7, 168, 68, 42); fill_px(px, w, ox, 4, 1, 2, 5, 238, 198, 56); fill_px(px, w, ox, 2, 3, 6, 1, 238, 198, 56); break; // Tracia
+                default: fill_px(px, w, ox, 0, 0, 10, 7, 96, 108, 116); break;
+            }
+        }
+        mini_flags_tex_ = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (mini_flags_tex_ != nullptr) {
+            SDL_SetTextureBlendMode(mini_flags_tex_, SDL_BLENDMODE_NONE);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+            SDL_SetTextureScaleMode(mini_flags_tex_, SDL_ScaleModeNearest);
+#endif
+            SDL_UpdateTexture(mini_flags_tex_, nullptr, px.data(), w * 4);
+        }
     }
 
     void clear() noexcept {

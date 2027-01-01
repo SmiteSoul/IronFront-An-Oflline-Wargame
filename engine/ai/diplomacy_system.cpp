@@ -1623,9 +1623,13 @@ bool DiplomaticSystem::reject_proposal(std::uint32_t proposal_id, const char* no
         std::string from_gives, to_gives;
         describe_proposal(pr, from_gives, to_gives);
         if (pr.kind == DiplomaticProposalKind::CallToArms) {
-            const std::int32_t op_pen = pr.call_is_defensive ? -20 : -6;
-            const std::int32_t tr_pen = pr.call_is_defensive ? -18 : -5;
+            const bool were_allied = (matrix_[pr.from_nation][pr.to_nation].state == DiplomaticState::Alliance);
+            const std::int32_t op_pen = pr.call_is_defensive ? (were_allied ? -28 : -20) : -8;
+            const std::int32_t tr_pen = pr.call_is_defensive ? (were_allied ? -26 : -18) : -6;
             adjust_opinion_and_trust(pr.from_nation, pr.to_nation, op_pen, tr_pen);
+            if (pr.call_is_defensive && were_allied) {
+                adjust_global_popularity(pr.to_nation, -8);
+            }
         } else {
             adjust_opinion_and_trust(pr.from_nation, pr.to_nation, -5, -2);
         }

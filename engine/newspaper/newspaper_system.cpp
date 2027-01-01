@@ -1896,7 +1896,7 @@ bool NewspaperSystem::export_binary(std::vector<std::uint8_t>& out) const noexce
         w.write_u64(diagnostics_.events_suppressed);
         w.write_u64(diagnostics_.alerts_grouped);
 
-        for (std::size_t i = 0U; i < 32U; ++i) {
+        for (std::size_t i = 0U; i < 64U; ++i) {
             w.write_u16(last_known_capital_[i]);
             w.write_u8(last_known_insolvency_[i]);
         }
@@ -2021,9 +2021,9 @@ bool NewspaperSystem::import_binary(const std::uint8_t* data, std::size_t size) 
             }
         }
 
-        std::array<std::uint16_t, 32> cap = {};
-        std::array<std::uint8_t, 32> ins = {};
-        for (std::size_t i = 0U; i < 32U; ++i) {
+        std::array<std::uint16_t, 64> cap = {};
+        std::array<std::uint8_t, 64> ins = {};
+        for (std::size_t i = 0U; i < 64U; ++i) {
             if (!r.read_u16(cap[i]) || !r.read_u8(ins[i])) return false;
         }
 

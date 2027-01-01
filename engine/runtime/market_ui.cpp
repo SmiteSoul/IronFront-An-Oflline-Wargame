@@ -195,8 +195,14 @@ const char* partner_status_es(
         return "EMBARGO";
     }
     if (ctx.market->is_blockaded(self_nid, partner_id)) {
-        out_col = kWarn;
-        return "BLOQUEO";
+        const auto ef = ctx.market->compute_trade_efficiency_detail(self_nid, partner_id);
+        if (!ctx.market->physical_blockade_tracking() ||
+            ef.restriction == economy::TradeRestrictionKind::MaritimeBlockade ||
+            ef.route_kind == economy::TradeRouteKind::Maritime ||
+            ef.route_kind == economy::TradeRouteKind::Blocked) {
+            out_col = kWarn;
+            return "BLOQUEO";
+        }
     }
     if (ctx.market->is_restricted(self_nid, partner_id)) {
         out_col = kWarn;
@@ -695,11 +701,26 @@ void handle_market_ui_click(
                 return;
             }
             if (in_rect(lx, ly, kBtnPtBlockade)) {
-                const bool cur = ctx.market->is_blockaded(actor_id, cur_partner);
-                const bool ok = ctx.market->set_maritime_blockade(actor_id, cur_partner, !cur);
-                set_feedback(ui, ok
-                    ? (!cur ? "Bloqueo marítimo activado (suspende rutas navales)." : "Bloqueo marítimo levantado.")
-                    : "No se pudo cambiar el bloqueo marítimo.", !ok);
+                if (ctx.market->physical_blockade_tracking()) {
+                    const std::int32_t pct_t = ctx.market->nation_blockade_pct(cur_partner);
+                    const std::int32_t pct_s = ctx.market->nation_blockade_pct(actor_id);
+                    char bmsg[160];
+                    if (pct_t > 0 || pct_s > 0) {
+                        std::snprintf(bmsg, sizeof(bmsg),
+                                      "Bloqueo naval activo por flotas (socio %d%%, propio %d%%).",
+                                      pct_t, pct_s);
+                    } else {
+                        std::snprintf(bmsg, sizeof(bmsg),
+                                      "Envía buques de guerra frente a puertos enemigos para bloquear rutas.");
+                    }
+                    set_feedback(ui, bmsg, false);
+                } else {
+                    const bool cur = ctx.market->is_blockaded(actor_id, cur_partner);
+                    const bool ok = ctx.market->set_maritime_blockade(actor_id, cur_partner, !cur);
+                    set_feedback(ui, ok
+                        ? (!cur ? "Bloqueo marítimo activado (suspende rutas navales)." : "Bloqueo marítimo levantado.")
+                        : "No se pudo cambiar el bloqueo marítimo.", !ok);
+                }
                 return;
             }
             if (in_rect(lx, ly, kBtnPtNewAgree)) {
@@ -1269,9 +1290,20 @@ void render_market_ui(
             const bool emb = ctx.market->is_embargoed(actor_id, cur_partner);
             const bool rst = ctx.market->is_restricted(actor_id, cur_partner);
             const bool blk = ctx.market->is_blockaded(actor_id, cur_partner);
+            const bool phys_blk = ctx.market->physical_blockade_tracking();
+            const std::int32_t blk_pct = phys_blk
+                ? std::max(ctx.market->nation_blockade_pct(actor_id), ctx.market->nation_blockade_pct(cur_partner))
+                : 0;
+            char blk_lbl[40];
+            if (phys_blk) {
+                if (blk_pct > 0) std::snprintf(blk_lbl, sizeof(blk_lbl), "BLOQ. %d%%", blk_pct);
+                else std::snprintf(blk_lbl, sizeof(blk_lbl), "SIN BLOQ.");
+            } else {
+                std::snprintf(blk_lbl, sizeof(blk_lbl), "%s", blk ? "QUITAR BLOQUEO" : "BLOQ. MARÍTIMO");
+            }
             draw_ui_btn(kBtnPtEmbargo,  emb ? "QUITAR EMBARGO" : "EMBARGO BILAT.", emb, emb ? kCream : kBad, emb);
             draw_ui_btn(kBtnPtRestrict, rst ? "QUITAR RESTR." : "RESTRICCIÓN",     rst, rst ? kCream : kWarn, rst);
-            draw_ui_btn(kBtnPtBlockade, blk ? "QUITAR BLOQUEO" : "BLOQ. MARÍTIMO", blk, blk ? kCream : kWarn, blk);
+            draw_ui_btn(kBtnPtBlockade, blk_lbl, blk, blk ? kBad : (phys_blk ? kMuted : kWarn), blk);
             draw_ui_btn(kBtnPtNewAgree, "PROPONER ACUERDO", false, kGood);
             draw_ui_btn(kBtnPtNewSpot,  "INTERCAMBIO PUNTUAL", false, kCyan);
 
@@ -1291,8 +1323,18 @@ void render_market_ui(
                     ctx.tooltips->set_hover(mouse_lx, mouse_ly, tc);
                 } else if (in_rect(mouse_lx, mouse_ly, kBtnPtBlockade)) {
                     TooltipCard tc;
-                    tc.reset(TooltipCardKind::Action, blk ? "LEVANTAR BLOQUEO" : "BLOQUEO MARÍTIMO", blk ? "ACTIVO" : "INACTIVO");
-                    tc.add_wrap("Interrumpe el tráfico naval comercial hacia el socio, afectando gravemente rutas costeras o exteriores.", TooltipTone::Muted);
+                    if (phys_blk) {
+                        tc.reset(TooltipCardKind::Info, "BLOQUEO NAVAL FÍSICO", blk_pct > 0 ? "ACTIVO POR FLOTAS" : "SIN BARCOS EN PUERTO");
+                        tc.add_wrap("Las rutas marítimas solo se bloquean situando buques de guerra (submarino, crucero o acorazado) junto a los puertos enemigos.", TooltipTone::Muted);
+                        char pbuf[64];
+                        std::snprintf(pbuf, sizeof(pbuf), "Socio: %d%%  |  Propio: %d%%",
+                                      ctx.market->nation_blockade_pct(cur_partner),
+                                      ctx.market->nation_blockade_pct(actor_id));
+                        tc.add_pair("Puertos bloqueados:", pbuf, blk_pct > 0 ? TooltipTone::Bad : TooltipTone::Good);
+                    } else {
+                        tc.reset(TooltipCardKind::Action, blk ? "LEVANTAR BLOQUEO" : "BLOQUEO MARÍTIMO", blk ? "ACTIVO" : "INACTIVO");
+                        tc.add_wrap("Interrumpe el tráfico naval comercial hacia el socio, afectando gravemente rutas costeras o exteriores.", TooltipTone::Muted);
+                    }
                     tc.add_concept_link("Bloqueo naval", ConceptId::NavalBlockade);
                     tc.add_concept_link("Puerto", ConceptId::Harbor);
                     ctx.tooltips->set_hover(mouse_lx, mouse_ly, tc);

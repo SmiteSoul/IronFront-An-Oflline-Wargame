@@ -38,7 +38,7 @@ constexpr simulation::EventType kAIAgentTickEvent =
 constexpr simulation::EventType kAISabotageTickEvent =
     static_cast<simulation::EventType>(static_cast<std::uint16_t>(simulation::EventType::CustomStart) + 38U);
 
-constexpr std::size_t kMaxAINations = 32U;
+constexpr std::size_t kMaxAINations = 64U;
 constexpr std::size_t kPersonalityCount = 7U;
 constexpr std::size_t kDiplomaticStateCount = 6U;
 constexpr std::size_t kGoalTypeCount = 10U;

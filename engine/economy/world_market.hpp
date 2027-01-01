@@ -276,6 +276,23 @@ public:
     bool set_trade_restriction(std::uint16_t source_actor, std::uint16_t target_actor, bool active) noexcept;
     bool set_maritime_blockade(std::uint16_t source_actor, std::uint16_t target_actor, bool active) noexcept;
 
+    struct PhysicalPortBlockade {
+        std::uint16_t province_id = 0xFFFFU;
+        std::uint8_t owner_nation = 0xFFU;
+        std::uint8_t blockader_nation = 0xFFU;
+    };
+
+    void set_physical_blockade_tracking(bool enabled) noexcept { physical_blockade_tracking_ = enabled; }
+    bool physical_blockade_tracking() const noexcept { return physical_blockade_tracking_; }
+    void sync_physical_port_blockades(
+        const std::vector<PhysicalPortBlockade>& blockaded_ports,
+        const std::array<std::uint16_t, kMaxMarketOnMapNations>& total_coastal_ports,
+        simulation::WorldTime now) noexcept;
+    bool is_port_blockaded(std::uint16_t province_id, std::uint8_t* out_blockader = nullptr) const noexcept;
+    std::int32_t nation_blockade_pct(std::uint16_t actor_id) const noexcept;
+    bool is_nation_physically_blockaded(std::uint16_t actor_id) const noexcept;
+    const std::vector<PhysicalPortBlockade>& physical_blockaded_ports() const noexcept { return blockaded_ports_; }
+
     bool is_embargoed(std::uint16_t a, std::uint16_t b) const noexcept;
     bool is_restricted(std::uint16_t a, std::uint16_t b) const noexcept;
     bool is_blockaded(std::uint16_t a, std::uint16_t b) const noexcept;
@@ -428,6 +445,11 @@ private:
     std::array<std::array<bool, kMaxOutmapNations>, kMaxMarketOnMapNations> restriction_to_outmap_ = {};
     std::array<std::array<bool, kMaxMarketOnMapNations>, kMaxMarketOnMapNations> blockade_onmap_ = {};
     std::array<std::array<bool, kMaxOutmapNations>, kMaxMarketOnMapNations> blockade_to_outmap_ = {};
+    bool physical_blockade_tracking_ = false;
+    std::vector<PhysicalPortBlockade> blockaded_ports_;
+    std::array<std::uint16_t, kMaxMarketOnMapNations> total_coastal_ports_ = {};
+    std::array<std::uint16_t, kMaxMarketOnMapNations> blockaded_port_counts_ = {};
+    std::array<std::int32_t, kMaxMarketOnMapNations> nation_blockade_pct_ = {};
 
     std::vector<TradeAgreement> agreements_;
     std::vector<SpotExchangeOffer> spot_offers_;

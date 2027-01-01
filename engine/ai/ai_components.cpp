@@ -3708,6 +3708,119 @@ void LogisticsAI::execute_naval_warfare_and_patrols(
             if (escorting) continue;
         }
 
+        // 4b. Bloqueo naval de puertos comerciales enemigos (cruceros, acorazados y submarinos ociosos en guerra).
+        if ((fl.has_warship || fl.has_sub) && !fl.has_transport && threats.active_war_fronts > 0) {
+            float fx = 0.0f, fy = 0.0f;
+            ctx.mil->army_world_position(*cur, ctx.now, fx, fy);
+            std::uint32_t blk_node = military::kInvalidNavalNode;
+            std::uint16_t blk_prov = world::kNoProvince;
+            std::int32_t best_blk_score = -99999;
+
+            // Contar acuerdos marítimos activos por nación enemiga para priorizar puertos comerciales valiosos.
+            std::array<std::uint16_t, economy::kMaxMarketOnMapNations> enemy_sea_deals = {};
+            if (ctx.market != nullptr) {
+                for (const auto& ag : ctx.market->agreements()) {
+                    if (!ag.is_open_contract()) continue;
+                    const bool sea_ag = (ag.route_kind == economy::TradeRouteKind::Maritime ||
+                                         ag.route_kind == economy::TradeRouteKind::Colonial ||
+                                         ag.state == economy::ContractState::SuspendedBlockade);
+                    if (!sea_ag) continue;
+                    if (ag.actor_a < economy::kMaxMarketOnMapNations) ++enemy_sea_deals[ag.actor_a];
+                    if (ag.actor_b < economy::kMaxMarketOnMapNations) ++enemy_sea_deals[ag.actor_b];
+                }
+            }
+
+            // Saber si otra flota aliada/propia ya está bloqueando o yendo a bloquear un nodo.
+            auto node_covered_by_ally = [&](std::uint32_t nd_id) noexcept -> bool {
+                for (const military::Army& other : ctx.mil->armies()) {
+                    if (!other.is_alive() || other.id == fl.id || other.domain != military::UnitDomain::Naval) continue;
+                    if (other.owner_nation != ctx.nation_id && !ctx.diplo->are_allied(ctx.nation_id, other.owner_nation)) continue;
+                    if (other.naval_node_id == nd_id) return true;
+                    if (!other.naval_route.empty() && other.naval_route.back() == nd_id) return true;
+                }
+                return false;
+            };
+
+            // Si ya estamos posicionados junto a un puerto enemigo bloqueable, mantener estación salvo peligro grave.
+            bool holding_blockade = false;
+            for (const world::Province& pr : ctx.world->provinces) {
+                if (!pr.is_coastal || pr.nation_id >= ctx.world->nations.size()) continue;
+                if (!ctx.diplo->is_at_war(ctx.nation_id, pr.nation_id)) continue;
+                const std::uint32_t e_port = ctx.mil->naval_graph().primary_port_for_province(pr.id);
+                if (e_port == military::kInvalidNavalNode) continue;
+                const auto* ep_nd = ctx.mil->naval_graph().node(e_port);
+                if (ep_nd == nullptr || (fl.water_comp != 0U && ep_nd->water_component != fl.water_comp)) continue;
+
+                std::uint32_t station_node = e_port;
+                for (const military::NavalEdge& ed : ep_nd->edges) {
+                    if (const auto* nb_nd = ctx.mil->naval_graph().node(ed.to)) {
+                        if (nb_nd->kind == military::NavalNodeKind::SeaZone) {
+                            station_node = ed.to;
+                            break;
+                        }
+                    }
+                }
+                if (fl.node_id == e_port || fl.node_id == station_node) {
+                    holding_blockade = true;
+                    break;
+                }
+                const float d_px = std::hypot(ep_nd->x - fx, ep_nd->y - fy);
+                std::int32_t sc = 40;
+                if (pr.nation_id < economy::kMaxMarketOnMapNations) {
+                    sc += std::min<std::int32_t>(60, static_cast<std::int32_t>(enemy_sea_deals[pr.nation_id]) * 12);
+                }
+                if (ctx.pm != nullptr) {
+                    sc += static_cast<std::int32_t>(ctx.pm->building_level(pr.id, province::BuildingType::Harbor)) * 18;
+                }
+                if (pr.id == ctx.capital_province(pr.nation_id)) sc += 25;
+                if (ctx.market != nullptr && ctx.market->is_port_blockaded(pr.id)) sc -= 35;
+                if (node_covered_by_ally(station_node) || node_covered_by_ally(e_port)) sc -= 45;
+                sc -= static_cast<std::int32_t>(d_px / 10.0f);
+
+                // Evitar mandar un submarino o crucero aislado frente a una flota muy superior cerca del puerto.
+                if (view != nullptr) {
+                    std::int32_t local_en_nav = 0;
+                    for (const ObservedArmyContact& c : view->observed_contacts) {
+                        if (c.domain != military::UnitDomain::Naval ||
+                            !ctx.diplo->is_at_war(ctx.nation_id, c.owner_nation)) {
+                            continue;
+                        }
+                        const military::Army* en = ctx.mil->find_army(c.army_id_hint);
+                        if (en == nullptr || !en->is_alive()) continue;
+                        float ex = 0.0f, ey = 0.0f;
+                        ctx.mil->army_world_position(*en, ctx.now, ex, ey);
+                        if (std::hypot(ex - ep_nd->x, ey - ep_nd->y) <= 45.0f) {
+                            local_en_nav += std::max(1, c.estimated_strength);
+                        }
+                    }
+                    if (local_en_nav > std::max(1, cur->total_quantity()) * 3) {
+                        sc -= 80;
+                    }
+                }
+                if (sc > best_blk_score) {
+                    best_blk_score = sc;
+                    blk_node = station_node;
+                    blk_prov = pr.id;
+                }
+            }
+            if (holding_blockade) {
+                continue;
+            }
+            if (blk_node != military::kInvalidNavalNode && best_blk_score > 0 && blk_node != fl.node_id) {
+                if (ctx.mil->issue_naval_move_to_node(fl.id, blk_node).is_ok()) {
+                    ++out_orders;
+                    char buf[160];
+                    std::snprintf(buf, sizeof(buf),
+                                  "%s despliega flota para bloquear el puerto comercial de %s.",
+                                  ctx.nation_name(ctx.nation_id),
+                                  ctx.province_name(blk_prov));
+                    decisions.record_direct(ctx.nation_id, ctx.now, "Naval", 84, 2,
+                                            "Bloqueo naval de puertos enemigos", buf);
+                    continue;
+                }
+            }
+        }
+
         // 5. Posicionamiento de Cruceros/Acorazados frente a costa enemiga ocupada para bombardeo naval.
         if (fl.has_warship && fl.bombard_range_px > 1.0f && threats.active_war_fronts > 0) {
             float fx = 0.0f, fy = 0.0f;
@@ -6108,82 +6221,165 @@ void DiplomaticAI::execute(
             const bool enemy_allied = ctx.diplo->are_allied(ctx.nation_id, enemy);
             const bool is_vassal_req = ctx.diplo->is_vassal_of(ctx.nation_id, pr.from_nation);
             const bool cta_endgame_sweep = (alive_nations_cnt <= 8);
-            const std::int32_t max_wars_cta = cta_endgame_sweep ? 4 : 1;
+            const std::int32_t max_wars_cta = cta_endgame_sweep ? 4 : (same_coalition_cta && pr.call_is_defensive ? 2 : 1);
 
             const bool theater_reach = (rel_enemy.shared_borders > 0U) ||
-                                       (nation_coastal[ctx.nation_id] && nation_coastal[enemy] &&
-                                        ctx.now >= 14 * simulation::kSecondsPerDay);
+                                       (nation_coastal[ctx.nation_id] && nation_coastal[enemy]);
             const std::uint32_t enemy_war_cnt_cta = ctx.diplo->count_active_wars(enemy);
+
+            // Evaluación estratégica a largo plazo:
+            // 1) Balance total de bloques (nuestra coalición/alianza vs agresor + sus aliados/coalición).
+            std::int32_t our_bloc_str = est_str_of(ctx.nation_id);
+            if (same_coalition_cta && cta_my_col != nullptr) {
+                our_bloc_str = 0;
+                for (std::uint8_t m : cta_my_col->members) {
+                    if (is_nation_alive(m) && !ctx.diplo->is_at_war(m, pr.from_nation)) {
+                        our_bloc_str += est_str_of(m);
+                    }
+                }
+            } else {
+                our_bloc_str += est_str_of(pr.from_nation);
+            }
+            const victory::Coalition* enemy_col = (ctx.victory != nullptr && ctx.victory->is_initialized())
+                ? ctx.victory->nation_coalition(enemy) : nullptr;
+            std::int32_t enemy_bloc_str = est_str_of(enemy);
+            if (enemy_col != nullptr) {
+                enemy_bloc_str = 0;
+                for (std::uint8_t m : enemy_col->members) {
+                    if (is_nation_alive(m)) enemy_bloc_str += est_str_of(m);
+                }
+            } else {
+                for (std::size_t ei = 0; ei < n_count; ++ei) {
+                    const auto ea = static_cast<std::uint8_t>(ei);
+                    if (ea != enemy && is_nation_alive(ea) && ctx.diplo->is_at_war(pr.from_nation, ea)) {
+                        enemy_bloc_str += est_str_of(ea);
+                    }
+                }
+            }
+            const std::int32_t my_str_cta = std::max(1, est_str_of(ctx.nation_id));
+            const std::int32_t req_str_cta = std::max(1, est_str_of(pr.from_nation));
+            const std::int32_t en_str_cta = std::max(1, est_str_of(enemy));
+            const std::int32_t bloc_ratio_pct = (our_bloc_str * 100) / std::max(1, enemy_bloc_str);
+
+            // 2) Riesgo de dominó / amenaza futura si cae nuestro aliado o socio de coalición.
+            const bool req_is_shield = (req_str_cta * 100 >= my_str_cta * 80) ||
+                                       (same_coalition_cta && cta_my_col != nullptr &&
+                                        cta_my_col->leader_nation == pr.from_nation);
+            const bool enemy_dangerous = (en_str_cta * 100 >= my_str_cta * 75) ||
+                                         (ctx.diplo->global_popularity(enemy) < 50) ||
+                                         (rel_enemy.shared_borders > 0U);
+            const bool high_domino_risk = pr.call_is_defensive && (req_is_shield || enemy_dangerous);
 
             bool hard_reject_cta = enemy_allied;
             if (!is_vassal_req) {
-                if (!pr.call_is_defensive && ctx.now < 9 * simulation::kSecondsPerDay) {
+                if (!pr.call_is_defensive && !same_coalition_cta && ctx.now < 9 * simulation::kSecondsPerDay) {
                     hard_reject_cta = true;
                 }
                 if (!cta_endgame_sweep) {
-                    if (total_active_wars >= max_wars_cta) {
-                        hard_reject_cta = true;
-                    }
                     if (!same_coalition_cta && !allied_req) {
                         hard_reject_cta = true;
                     }
-                    if (!theater_reach) {
+                    // Solo rechazar de plano guerras ajenas sin vínculo de coalición.
+                    if (!same_coalition_cta && total_active_wars >= max_wars_cta) {
                         hard_reject_cta = true;
                     }
-                    if (enemy_war_cnt_cta >= 3U ||
-                        (enemy_war_cnt_cta >= 2U &&
-                         (!pr.call_is_defensive || rel_enemy.shared_borders == 0U || total_active_wars > 0))) {
+                    if (!same_coalition_cta && !theater_reach) {
                         hard_reject_cta = true;
                     }
-                    if (!pr.call_is_defensive) {
+                    if (!same_coalition_cta &&
+                        (enemy_war_cnt_cta >= 3U ||
+                         (enemy_war_cnt_cta >= 2U &&
+                          (!pr.call_is_defensive || rel_enemy.shared_borders == 0U || total_active_wars > 0)))) {
+                        hard_reject_cta = true;
+                    }
+                    // Defensa de coalición: solo rechazar automáticamente si es literalmente suicida.
+                    if (same_coalition_cta && pr.call_is_defensive) {
+                        if (econ_plan.fiscal_state == FiscalState::Insolvent && threats.capital_in_danger) {
+                            hard_reject_cta = true;
+                        }
+                        if (total_active_wars >= 3) {
+                            hard_reject_cta = true;
+                        }
+                    } else if (!pr.call_is_defensive) {
                         if (econ_plan.in_crisis || threats.capital_in_danger) {
                             hard_reject_cta = true;
                         }
-                        if ((my_provs_dip <= 5 || weights.expansion < 80) && rel_enemy.shared_borders == 0U) {
-                            hard_reject_cta = true;
-                        }
-                        if (rel_enemy.shared_borders == 0U && ctx.now < 16 * simulation::kSecondsPerDay) {
+                        if (!same_coalition_cta && (my_provs_dip <= 5 || weights.expansion < 80) &&
+                            rel_enemy.shared_borders == 0U) {
                             hard_reject_cta = true;
                         }
                     }
                 }
             }
 
-            std::int32_t cta_score = rel.opinion / 3 + (rel.trust - 50) / 2;
-            cta_score += pr.call_is_defensive ? 30 : 8;
-            if (same_coalition_cta) cta_score += 20;
-            if (allied_req) cta_score += 18;
+            std::int32_t cta_score = rel.opinion / 4 + (rel.trust - 50) / 3;
+            cta_score += pr.call_is_defensive ? 24 : 4;
+            if (same_coalition_cta) {
+                // Coste a largo plazo de traicionar a la coalición (perder escudo, reputación y bloqueo mutuo).
+                cta_score += pr.call_is_defensive ? 30 : 14;
+            }
+            if (allied_req) cta_score += 14;
             if (enemy_allied) cta_score -= 120;
-            if (rel_enemy.opinion >= 20) cta_score -= 35;
-            else if (rel_enemy.opinion <= -15) cta_score += 18;
-            if (theater_reach) cta_score += (rel_enemy.shared_borders > 0U ? 20 : 6);
-            else if (!pr.call_is_defensive) cta_score -= 40;
-            if (econ_plan.fiscal_state == FiscalState::Insolvent) cta_score -= 60;
-            else if (econ_plan.in_crisis) cta_score -= 35;
-            if (threats.capital_in_danger) cta_score -= 35;
-            if (total_active_wars >= max_wars_cta) cta_score -= (pr.call_is_defensive ? 45 : 90);
-            if (weights.diplomacy >= 110) cta_score += 10;
-            if (weights.opportunism >= 120 && pr.call_is_defensive && !same_coalition_cta) cta_score -= 14;
+
+            // Balance de fuerzas del bloque a largo plazo.
+            if (bloc_ratio_pct >= 135) cta_score += 24;
+            else if (bloc_ratio_pct >= 95) cta_score += 12;
+            else if (bloc_ratio_pct >= 70) cta_score -= 6;
+            else if (bloc_ratio_pct >= 50) cta_score -= 22;
+            else cta_score -= 36;
+
+            // Valor del aliado como escudo / efecto dominó futuro.
+            if (high_domino_risk) cta_score += (req_is_shield && enemy_dangerous) ? 24 : 14;
+
+            // Rivalidad / afinidad previa con el enemigo.
+            if (rel_enemy.opinion >= 25) cta_score -= 32;
+            else if (rel_enemy.opinion <= -15) cta_score += 16;
+
+            // Proyección geográfica (no impide a miembros navales/distantes honrar su coalición).
+            if (rel_enemy.shared_borders > 0U) cta_score += 16;
+            else if (theater_reach) cta_score += 6;
+            else if (!pr.call_is_defensive) cta_score -= 28;
+            else cta_score -= 6;
+
+            // Sostenibilidad económica y de múltiples frentes.
+            if (econ_plan.fiscal_state == FiscalState::Insolvent) cta_score -= 48;
+            else if (econ_plan.in_crisis) cta_score -= 22;
+            if (threats.capital_in_danger) cta_score -= 26;
+            if (total_active_wars > 0) {
+                cta_score -= static_cast<std::int32_t>(total_active_wars) *
+                             (same_coalition_cta && pr.call_is_defensive ? 18 : 42);
+            }
+
+            if (weights.diplomacy >= 110) cta_score += 12;
+            if (weights.opportunism >= 120 && pr.call_is_defensive &&
+                (!same_coalition_cta || bloc_ratio_pct < 75)) {
+                cta_score -= 16;
+            }
             if (is_vassal_req) cta_score += 65;
 
-            const std::int32_t cta_threshold = pr.call_is_defensive ? 16 : 26;
+            const std::int32_t cta_threshold = pr.call_is_defensive ? (same_coalition_cta ? 14 : 20) : 28;
             const bool accept_cta = !hard_reject_cta && (cta_score >= cta_threshold);
             if (accept_cta) {
-                ctx.diplo->accept_proposal(pr.proposal_id, pr.call_is_defensive ? "defensa mutua" : "campaña conjunta");
+                ctx.diplo->accept_proposal(pr.proposal_id,
+                                           pr.call_is_defensive ? "defensa mutua de coalición" : "campaña conjunta");
             } else {
                 ctx.diplo->reject_proposal(pr.proposal_id, "prioridades estratégicas propias");
             }
             ++out_actions;
-            char buf[160];
+            char buf[200];
             std::snprintf(buf, sizeof(buf),
-                          "%s %s la llamada a las armas de %s contra %s (punt. %d).",
+                          "%s %s llamada de %s vs %s (punt. %d | bloque %d%% | %s%s).",
                           ctx.nation_name(ctx.nation_id),
                           accept_cta ? "acepta" : "rechaza",
                           ctx.nation_name(pr.from_nation),
                           ctx.nation_name(enemy),
-                          cta_score);
+                          cta_score,
+                          bloc_ratio_pct,
+                          same_coalition_cta ? "coalición" : "aliado",
+                          high_domino_risk ? ", riesgo dominó" : "");
             decisions.record_direct(ctx.nation_id, ctx.now, "Diplomacia", cta_score, 3,
-                                    pr.call_is_defensive ? "Respuesta a llamada defensiva" : "Respuesta a llamada ofensiva", buf);
+                                    pr.call_is_defensive ? "Evaluación estratégica de llamada defensiva"
+                                                         : "Evaluación estratégica de llamada ofensiva", buf);
             continue;
         }
 
@@ -6637,10 +6833,11 @@ void DiplomaticAI::execute(
                      (reg_fit && rel.opinion >= 10 && rel.trust >= 48 && weights.diplomacy >= 90) ||
                      (threats.total_threat_score >= 35 && reg_fit && rel.opinion >= 10)) &&
                     ctx.diplo->global_popularity(other) >= 25) {
-                    const auto kind = (same_col || (rel.state != DiplomaticState::Neutral && !alliance_blocked))
+                    // Las alianzas formales se reservan exclusivamente para miembros de la misma coalición.
+                    const auto kind = same_col
                                     ? DiplomaticProposalKind::Alliance
                                     : DiplomaticProposalKind::NonAggression;
-                    if (kind == DiplomaticProposalKind::Alliance && alliance_blocked) continue;
+                    if (kind == DiplomaticProposalKind::Alliance && !same_col) continue;
                     if (recently_rejected_kind(other, kind, 3 * simulation::kSecondsPerDay)) continue;
                     if (kind == DiplomaticProposalKind::NonAggression && !same_col && !common && ext_pact_count >= 4) {
                         continue;
@@ -6768,7 +6965,9 @@ void DiplomaticAI::execute(
     const std::int32_t my_prov_cnt = ctx.own_province_count();
     const std::int32_t max_wars = (my_prov_cnt >= 16) ? 4 : ((my_prov_cnt >= 6) ? 2 : 1);
 
-    if (out_actions < ctx.config->max_diplomatic_actions_per_eval &&
+    // 3c. Llamadas a las armas: siempre se evalúan con presupuesto reservado para aliados de coalición.
+    const std::int32_t cta_action_cap = ctx.config->max_diplomatic_actions_per_eval + 2;
+    if (out_actions < cta_action_cap &&
         econ_plan.fiscal_state != FiscalState::Insolvent) {
         const auto existing_out = ctx.diplo->pending_proposals_from(ctx.nation_id);
         bool we_initiated_any_war = false;
@@ -6791,7 +6990,6 @@ void DiplomaticAI::execute(
             const std::int32_t enemy_str_cta = est_str_of(enemy);
             const std::uint32_t enemy_wars_send = ctx.diplo->count_active_wars(enemy);
             const bool cta_endgame_send_outer = (alive_nations_cnt <= 8);
-            if (!cta_endgame_send_outer && is_defensive && we_initiated_any_war) continue;
 
             for (std::size_t aj = 0; aj < n_count; ++aj) {
                 if (aj == ctx.nation_id || aj == ej) continue;
@@ -6808,6 +7006,7 @@ void DiplomaticAI::execute(
                 }
                 const bool allied_partner = ctx.diplo->are_allied(ctx.nation_id, ally);
                 if (!same_col_ally && !allied_partner) continue;
+                if (!cta_endgame_send_outer && is_defensive && we_initiated_any_war && !same_col_ally) continue;
 
                 bool already_pending = false;
                 for (const auto& ep : existing_out) {
@@ -6819,7 +7018,9 @@ void DiplomaticAI::execute(
                 }
                 if (already_pending) continue;
 
-                if (recently_rejected_kind(ally, DiplomaticProposalKind::CallToArms, 3 * simulation::kSecondsPerDay)) {
+                if (recently_rejected_kind(ally, DiplomaticProposalKind::CallToArms,
+                                           (same_col_ally && is_defensive) ? 4 * simulation::kSecondsPerDay
+                                                                           : 5 * simulation::kSecondsPerDay)) {
                     continue;
                 }
 
@@ -6827,21 +7028,23 @@ void DiplomaticAI::execute(
                 const std::uint32_t ally_active_wars = ctx.diplo->count_active_wars(ally);
                 const bool cta_endgame_send = (alive_nations_cnt <= 8);
 
-                if (!is_defensive && ctx.now < 9 * simulation::kSecondsPerDay) continue;
+                if (!is_defensive && !same_col_ally && ctx.now < 9 * simulation::kSecondsPerDay) continue;
                 if (!cta_endgame_send) {
-                    if (ally_active_wars >= 1U) continue;
-                    if (enemy_wars_send >= 3U ||
-                        (enemy_wars_send >= 2U &&
-                         (!is_defensive || ally_vs_enemy.shared_borders == 0U))) {
+                    const std::uint32_t ally_war_limit = (same_col_ally && is_defensive) ? 2U : 1U;
+                    if (ally_active_wars >= ally_war_limit) continue;
+                    if (!same_col_ally &&
+                        (enemy_wars_send >= 3U ||
+                         (enemy_wars_send >= 2U &&
+                          (!is_defensive || ally_vs_enemy.shared_borders == 0U)))) {
                         continue;
                     }
                 }
 
                 const bool ally_has_reach = (ally_vs_enemy.shared_borders > 0U) ||
-                                            (nation_coastal[ally] && nation_coastal[enemy] &&
-                                             ctx.now >= 14 * simulation::kSecondsPerDay);
-                if (!cta_endgame_send && !ally_has_reach) continue;
-                if (!is_defensive) {
+                                            (nation_coastal[ally] && nation_coastal[enemy]);
+                // Los socios de coalición siempre reciben llamadas defensivas aunque no compartan frontera.
+                if (!cta_endgame_send && !(same_col_ally && is_defensive) && !ally_has_reach) continue;
+                if (!is_defensive && !same_col_ally) {
                     const bool actually_needs_help = (threats.own_total_strength * 100 < std::max(1, enemy_str_cta) * 145);
                     if (!actually_needs_help && ally_vs_enemy.shared_borders == 0U) continue;
                 }
@@ -6860,10 +7063,10 @@ void DiplomaticAI::execute(
                                   is_defensive ? "defensiva" : "ofensiva");
                     decisions.record_direct(ctx.nation_id, ctx.now, "Diplomacia", 86, 2,
                                             is_defensive ? "Llamada defensiva a aliados" : "Llamada ofensiva a aliados", buf);
-                    if (out_actions >= ctx.config->max_diplomatic_actions_per_eval) break;
+                    if (out_actions >= cta_action_cap) break;
                 }
             }
-            if (out_actions >= ctx.config->max_diplomatic_actions_per_eval) break;
+            if (out_actions >= cta_action_cap) break;
         }
     }
 

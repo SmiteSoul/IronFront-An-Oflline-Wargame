@@ -330,15 +330,7 @@ void handle_diplomacy_ui_click(
             }
             return;
         }
-        if (hit(lx, ly, dx, kDossierY + 290, bw, 24)) {
-            if (ctx.diplo->propose_agreement(me, tgt, ai::DiplomaticProposalKind::Alliance, "Alianza estratégica")) {
-                set_status(ui, "Propuesta de alianza enviada.");
-            } else {
-                set_status(ui, "Relación insuficiente para alianza.");
-            }
-            return;
-        }
-        if (hit(lx, ly, dx + 196, kDossierY + 290, bw, 24)) {
+        if (hit(lx, ly, dx, kDossierY + 290, 382, 24)) {
             if (ctx.diplo->break_treaty(me, tgt, "Ruptura unilateral")) {
                 set_status(ui, "Tratado bilateral roto.");
             } else {
@@ -675,10 +667,9 @@ void render_diplomacy_ui(
                                  false, hit(mouse_lx, mouse_ly, dx, kDossierY + 260, 186, 24), hud::kCream);
             hud::draw_button_box(renderer, ox + dx + 196, oy + kDossierY + 260, 186, 24, "DERECHO DE PASO",
                                  false, hit(mouse_lx, mouse_ly, dx + 196, kDossierY + 260, 186, 24), hud::kCream);
-            hud::draw_button_box(renderer, ox + dx, oy + kDossierY + 290, 186, 24, "ALIANZA FORMAL",
-                                 false, hit(mouse_lx, mouse_ly, dx, kDossierY + 290, 186, 24), hud::kGood);
-            hud::draw_button_box(renderer, ox + dx + 196, oy + kDossierY + 290, 186, 24, "ROMPER TRATADO",
-                                 false, hit(mouse_lx, mouse_ly, dx + 196, kDossierY + 290, 186, 24), hud::kWarn);
+            hud::draw_button_box(renderer, ox + dx, oy + kDossierY + 290, 382, 24, "ROMPER TRATADO",
+                                 false, hit(mouse_lx, mouse_ly, dx, kDossierY + 290, 382, 24), hud::kWarn);
+            hud::draw_text(renderer, ox + dx, oy + kDossierY + 315, "Alianzas automáticas al formar Coalición.", hud::kMuted, 382);
 
             const std::uint8_t call_enemy = (rel.state != ai::DiplomaticState::War)
                 ? find_call_to_arms_target(ctx, me, tgt)
@@ -775,18 +766,11 @@ void render_diplomacy_ui(
                     tc.add_wrap("Solicita acceso mutuo de tránsito militar por las provincias del otro Estado.", TooltipTone::Muted);
                     tc.add_drill_link("Opinión", TooltipDrillKind::DiploOpinion, me, tgt);
                     ctx.tooltips->set_hover(mouse_lx, mouse_ly, tc);
-                } else if (hit(mouse_lx, mouse_ly, dx, kDossierY + 290, 186, 24)) {
-                    TooltipCard tc;
-                    tc.reset(TooltipCardKind::Action, "PROPONER ALIANZA FORMAL", "Compromiso estratégico");
-                    tc.add_wrap("Exige relación y confianza elevadas. Otorga defensa mutua y cooperación comercial.", TooltipTone::Muted);
-                    tc.add_pair("Opinión actual:", rel.opinion >= 30 ? "Favorable" : "Posible rechazo", rel.opinion >= 30 ? TooltipTone::Good : TooltipTone::Warn);
-                    tc.add_drill_link("Opinión", TooltipDrillKind::DiploOpinion, me, tgt);
-                    tc.add_drill_link("Confianza", TooltipDrillKind::DiploTrust, me, tgt);
-                    ctx.tooltips->set_hover(mouse_lx, mouse_ly, tc);
-                } else if (hit(mouse_lx, mouse_ly, dx + 196, kDossierY + 290, 186, 24)) {
+                } else if (hit(mouse_lx, mouse_ly, dx, kDossierY + 290, 382, 24)) {
                     TooltipCard tc;
                     tc.reset(TooltipCardKind::Action, "ROMPER TRATADO", "Acción unilateral");
                     tc.add_wrap("Anula el acuerdo bilateral vigente. Penaliza tu confianza y popularidad internacional.", TooltipTone::Warn);
+                    tc.add_wrap("Las alianzas formales se crean automáticamente al unirse a una Coalición.", TooltipTone::Muted);
                     tc.add_concept_link("Confianza", ConceptId::DiplomaticTrust);
                     ctx.tooltips->set_hover(mouse_lx, mouse_ly, tc);
                 } else if (rel.state != ai::DiplomaticState::War &&

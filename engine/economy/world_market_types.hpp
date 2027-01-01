@@ -22,14 +22,14 @@ constexpr simulation::EventType kMarketCycleEventType =
 constexpr std::size_t kTradableResourceCount = (kResourceCount > 1U) ? (kResourceCount - 1U) : 0U;
 
 /// Capacidades fijas de baja huella para operación offline determinista.
-constexpr std::size_t kMaxMarketOnMapNations = 32U;
+constexpr std::size_t kMaxMarketOnMapNations = 64U;
 constexpr std::size_t kMaxOutmapNations = 64U;
 constexpr std::size_t kMarketTradeHistoryCapacity = 128U;
 constexpr std::size_t kMarketDecisionLogCapacity = 192U;
 constexpr std::size_t kMarketAlertCapacity = 48U;
 constexpr std::size_t kMaxTradeAgreements = 1024U;
 constexpr std::size_t kMaxSpotExchanges = 256U;
-constexpr std::size_t kMaxCachedMarketActors = 96U; // 32 on-map + 64 outmap
+constexpr std::size_t kMaxCachedMarketActors = 128U; // 64 on-map + 64 outmap
 
 /// Rango de identificadores de actores comerciales.
 constexpr std::uint16_t kOutmapActorBaseId = 100U;
@@ -715,6 +715,7 @@ struct MarketConfig {
     bool enable_outmap_nations = true;
     bool protect_critical_reserves = true;
     bool enable_outmap_auto_trade = true;
+    bool all_outmap_independent = false; // Escenario 1920: ningún territorio outmap ayuda automáticamente a antiguos amos
 
     TradePartnerWeights partner_weights = {};
 

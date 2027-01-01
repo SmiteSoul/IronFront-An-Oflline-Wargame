@@ -34,6 +34,7 @@
 #include "engine/military/military_system.hpp"
 #include "engine/ai/ai_manager.hpp"
 #include "engine/politics/historical_politics_system.hpp"
+#include "engine/politics/scenario_1920.hpp"
 #include "engine/politics/scenario_setup_1908.hpp"
 #include "engine/victory/coalition_victory_system.hpp"
 #include "engine/newspaper/newspaper_system.hpp"
@@ -49,6 +50,7 @@
 #include "engine/runtime/diplomacy_ui.hpp"
 #include "engine/runtime/economy_ui.hpp"
 #include "engine/runtime/flags_1908.hpp"
+#include "engine/runtime/flags_1920.hpp"
 #include "engine/runtime/generals_ui.hpp"
 #include "engine/runtime/help_ui.hpp"
 #include "engine/runtime/hud_theme.hpp"
@@ -359,8 +361,7 @@ constexpr HudButton kAIBtnDipEmb   {kAIPanelX + 182, kAIPanelY + 240, 62, 14, "E
 constexpr HudButton kAIBtnDipBreak {kAIPanelX + 248, kAIPanelY + 240, 78, 14, "ROMPER"};
 
 constexpr HudButton kAIBtnDipWar  {kAIPanelX +   6, kAIPanelY + 258, 58, 14, "GUERRA"};
-constexpr HudButton kAIBtnDipPact {kAIPanelX +  68, kAIPanelY + 258, 56, 14, "PACTO"};
-constexpr HudButton kAIBtnDipAlly {kAIPanelX + 128, kAIPanelY + 258, 62, 14, "ALIANZA"};
+constexpr HudButton kAIBtnDipPact {kAIPanelX +  68, kAIPanelY + 258, 64, 14, "PACTO"};
 constexpr HudButton kAIBtnDipAcc  {kAIPanelX +   6, kAIPanelY + 258, 76, 14, "ACEPT."};
 constexpr HudButton kAIBtnDipRej  {kAIPanelX +  86, kAIPanelY + 258, 76, 14, "RECH."};
 
@@ -650,6 +651,7 @@ struct IronFrontApp {
     engine::geo::RealCountryPack real_pack;
     std::int32_t real_year = 2026;
     engine::geo::AdminDetailLevel real_detail = engine::geo::AdminDetailLevel::Admin1;
+    engine::politics::ScenarioId selected_scenario = engine::politics::ScenarioId::Europe1908;
     engine::geo::RealMapLayerOptions real_layers;
     engine::geo::RealMapContext real_ctx;
     engine::geo::RealToGameEconomyScale econ_scale;
@@ -821,6 +823,22 @@ struct IronFrontApp {
     int his_page = 0;
     std::string his_status;
     bool show_naval_graph = false;
+    struct CachedSeaTradeRoute {
+        std::vector<std::pair<float, float>> pts;
+        std::uint16_t actor_a = 0U;
+        std::uint16_t actor_b = 0U;
+        std::uint16_t port_a = engine::world::kNoProvince;
+        std::uint16_t port_b = engine::world::kNoProvince;
+        bool blockaded = false;
+        bool is_outmap = false;
+        std::uint16_t agreement_count = 1U;
+    };
+    std::vector<CachedSeaTradeRoute> sea_trade_routes;
+    std::size_t last_sea_route_ag_count = 0U;
+    std::size_t last_sea_route_blk_count = 0U;
+    engine::simulation::WorldTime last_sea_route_rebuild_t = -1;
+    engine::simulation::WorldTime last_blockade_sync_t = -1;
+    std::uint32_t sea_route_anim_tick = 0U;
     bool show_scenario_panel = false;
     bool show_filters_drawer = false;
     bool show_alerts_popover = false;
@@ -1500,7 +1518,9 @@ void render_defeat_victory_modal(IronFrontApp& app, int ox, int oy) noexcept {
     // Tarjeta resumen del derrotado
     hud::fill_rc(app.renderer, mx + 18, my + 44, mw - 36, 62, hud::kBgSub);
     hud::draw_rc(app.renderer, mx + 18, my + 44, mw - 36, 62, hud::kBorder);
-    engine::runtime::draw_flag_1908(app.renderer, mx + 28, my + 54, 48, 32, rec->defeated_nation);
+    engine::runtime::draw_flag_for_scenario(
+        app.renderer, mx + 28, my + 54, 48, 32, app.world, rec->defeated_nation,
+        app.selected_scenario == engine::politics::ScenarioId::WorldInFlames1920);
     hud::draw_rc(app.renderer, mx + 28, my + 54, 48, 32, hud::kBrassDim);
 
     char headline[128];
@@ -2569,7 +2589,12 @@ void init_simulation_and_economy(
     IronFrontApp& app,
     bool balanced_virgin_start = false) noexcept {
     engine::simulation::SimulationConfig sim_cfg = {};
-    if (app.mode == engine::geo::WorldGenerationMode::RealWorld) {
+    const bool is_1920 = (app.mode == engine::geo::WorldGenerationMode::RealWorld) &&
+                         (app.selected_scenario == engine::politics::ScenarioId::WorldInFlames1920);
+    if (is_1920) {
+        sim_cfg.start_date = engine::simulation::WorldDate{1920, 1, 1, 0, 0, 0};
+        sim_cfg.rng_seed = 19200101ULL;
+    } else if (app.mode == engine::geo::WorldGenerationMode::RealWorld) {
         const engine::geo::RealScenarioPeriod* p = active_real_period(app);
         if (p != nullptr) {
             sim_cfg.start_date = engine::simulation::WorldDate{
@@ -2577,10 +2602,11 @@ void init_simulation_and_economy(
         } else {
             sim_cfg.start_date = engine::simulation::WorldDate{1908, 1, 1, 0, 0, 0};
         }
+        sim_cfg.rng_seed = 19081914ULL;
     } else {
         sim_cfg.start_date = engine::simulation::WorldDate{1900, 1, 1, 0, 0, 0};
+        sim_cfg.rng_seed = 19081914ULL;
     }
-    sim_cfg.rng_seed = 19081914ULL;
     sim_cfg.time_scale = kSpeedPresets[app.speed_preset_index].world_seconds_per_real_second;
     sim_cfg.start_paused = true;
     sim_cfg.enable_calendar_markers = true;
@@ -2653,7 +2679,11 @@ void init_simulation_and_economy(
         app.ai.doctrine().load_from_file("data/doctrina_iron_front.json");
         app.ai.diplomacy().attach_province_transfer_callback(&diplomatic_province_transfer_cb, &app);
         if (!balanced_virgin_start && app.mode == engine::geo::WorldGenerationMode::RealWorld) {
-            app.ai.diplomacy().apply_historical_1908_diplomacy();
+            if (is_1920) {
+                engine::politics::apply_1920_initial_diplomacy(app.ai.diplomacy(), app.world);
+            } else {
+                app.ai.diplomacy().apply_historical_1908_diplomacy();
+            }
         }
     }
     app.ai_page = 0;
@@ -2783,12 +2813,17 @@ void init_simulation_and_economy(
     app.defeat_modal_scroll = 0;
     app.defeat_modal_status.clear();
 
-    const bool is_1908_rw = !balanced_virgin_start && (app.mode == engine::geo::WorldGenerationMode::RealWorld);
+    const bool is_1908_rw = !balanced_virgin_start && !is_1920 &&
+                            (app.mode == engine::geo::WorldGenerationMode::RealWorld);
     const engine::core::Error pol_err = app.politics.initialize(
         app.world, app.sim, app.econ, app.mil, app.ai.diplomacy(),
         &app.pm, app.selected_nation, is_1908_rw);
     if (pol_err) {
         ENGINE_LOG_ERROR("politics", "Error al inicializar política histórica: %s", pol_err.message);
+    } else if (is_1920) {
+        engine::politics::apply_1920_initial_politics(app.politics, app.world);
+        engine::politics::apply_1920_spanish_flu_and_collapse(
+            app.world, app.econ, app.pm, balanced_virgin_start);
     }
     app.his_page = 0;
     app.his_status.clear();
@@ -2814,6 +2849,11 @@ void init_simulation_and_economy(
     app.newspaper.set_notification_preferences(app.saved_notif_prefs);
     app.news_ui = engine::runtime::NewspaperUiState{};
     app.last_news_collect_time = -1;
+    app.sea_trade_routes.clear();
+    app.last_sea_route_ag_count = 0U;
+    app.last_sea_route_blk_count = 0U;
+    app.last_sea_route_rebuild_t = -1;
+    app.last_blockade_sync_t = -1;
 
     app.ai_int_status.clear();
     app.ai_int_agent_index = 0;
@@ -2823,7 +2863,8 @@ void init_simulation_and_economy(
     for (const auto& wn : app.world.nations) {
         market_names.push_back(wn.name);
     }
-    const engine::economy::MarketConfig mcfg = {};
+    engine::economy::MarketConfig mcfg = {};
+    mcfg.all_outmap_independent = is_1920;
     const engine::core::Error mkt_err = app.market.initialize(
         app.econ, app.sim, mcfg, &app.ai.diplomacy(), &market_names);
     if (mkt_err) {
@@ -2834,6 +2875,7 @@ void init_simulation_and_economy(
         app.market.set_geography(&app.world, &app.pm);
         app.market.set_ai_trader_predicate(&market_ai_trader_predicate, &app.ai);
         app.market.set_embargo_sync_callback(&market_embargo_sync_cb, &app);
+        app.market.set_physical_blockade_tracking(true);
         app.newspaper.set_world_market(&app.market);
         app.last_seen_news_id = app.newspaper.all_articles().empty()
             ? 0U
@@ -3034,6 +3076,25 @@ bool load_real_scenario(
     if (err) {
         ENGINE_LOG_ERROR("geo", "Error al proyectar escenario real: %s", err.message);
         return false;
+    }
+
+    const bool is_1920 = (app.selected_scenario == engine::politics::ScenarioId::WorldInFlames1920);
+    if (is_1920) {
+        engine::politics::apply_1920_remap_to_world(app.world, app.real_ctx);
+    }
+    engine::runtime::sync_global_flag_override(&app.world, is_1920);
+    if (app.renderer != nullptr && app.micro_badge_atlas.ready()) {
+        if (is_1920) {
+            std::vector<std::uint8_t> def_ids;
+            def_ids.reserve(app.world.nations.size());
+            for (std::size_t ni = 0U; ni < app.world.nations.size(); ++ni) {
+                const auto* def = engine::politics::find_1920_def_by_name(app.world.nations[ni].name);
+                def_ids.push_back((def != nullptr) ? def->id : static_cast<std::uint8_t>(ni));
+            }
+            app.micro_badge_atlas.rebuild_mini_flags_1920(app.renderer, def_ids);
+        } else {
+            app.micro_badge_atlas.rebuild_mini_flags_1908(app.renderer);
+        }
     }
 
     app.render_opts.hovered_province = engine::world::kNoProvince;
@@ -3318,11 +3379,14 @@ bool quick_save_scenario(IronFrontApp& app) noexcept {
 
     engine::geo::ScenarioSaveData sd;
     sd.version = engine::geo::kScenarioSaveCurrentVersion;
-    sd.scenario_code = period->code;
-    sd.scenario_year = period->year;
+    const bool is_1920_save = (app.selected_scenario == engine::politics::ScenarioId::WorldInFlames1920);
+    sd.scenario_code = is_1920_save ? "WORLD_IN_FLAMES_1920" : period->code;
+    sd.scenario_year = is_1920_save ? 1920 : period->year;
     sd.detail_level = app.real_detail;
-    sd.start_date = engine::simulation::WorldDate{
-        period->effective_start_year(), period->start_month, period->start_day, 0, 0, 0};
+    sd.start_date = is_1920_save
+        ? engine::simulation::WorldDate{1920, 1, 1, 0, 0, 0}
+        : engine::simulation::WorldDate{
+            period->effective_start_year(), period->start_month, period->start_day, 0, 0, 0};
     sd.current_world_time = app.sim.current_time();
     sd.selected_nation = app.selected_nation;
     sd.selected_province = app.render_opts.selected_province;
@@ -3429,6 +3493,10 @@ bool quick_load_scenario(IronFrontApp& app) noexcept {
         return false;
     }
 
+    app.selected_scenario =
+        (sd.scenario_year == 1920 || sd.scenario_code == "WORLD_IN_FLAMES_1920")
+            ? engine::politics::ScenarioId::WorldInFlames1920
+            : engine::politics::ScenarioId::Europe1908;
     if (!load_real_scenario(app, sd.scenario_year, sd.detail_level)) {
         app.save_status_msg = "ERROR AL CARGAR ESCENARIO";
         app.save_status_timer = 3.5;
@@ -3687,7 +3755,9 @@ constexpr int kMenuX = (kLogicalWidth - kMenuW) / 2;   // 50
 constexpr int kMenuY = (kLogicalHeight - kMenuH) / 2;  // 18
 constexpr int kWizPerPage = 9;
 
-// Botones Paso 0 (Menú Principal limpio de gran estrategia)
+// Botones Paso 0 (Menú Principal limpio de gran estrategia + selector de escenario 1908/1920)
+constexpr HudButton kWiz0BtnScen1908 {kMenuX + 250, kMenuY + 258, 175, 24, "1908: VÍSPERAS"};
+constexpr HudButton kWiz0BtnScen1920 {kMenuX + 435, kMenuY + 258, 175, 24, "1920: MUNDO EN LLAMAS"};
 constexpr HudButton kWiz0BtnContinue {kMenuX + 250, kMenuY + 288, 360, 28, "CONTINUAR PARTIDA"};
 constexpr HudButton kWiz0BtnStart    {kMenuX + 250, kMenuY + 322, 360, 32, "NUEVA CAMPAÑA"};
 constexpr HudButton kWiz0BtnSpectate {kMenuX + 250, kMenuY + 360, 360, 28, "MODO ESPECTADOR (IA vs IA)"};
@@ -3930,7 +4000,9 @@ void render_spectator_hud_and_summary(const IronFrontApp& app, int ox, int oy) n
 
     // Cabecera: bandera + nombre + < > X
     hud::fill_rc(r, cx + 1, cy + 1, kSpecCardW - 2, 26, Color{16, 24, 30, 255});
-    engine::runtime::draw_flag_1908(r, cx + 6, cy + 6, 24, 15, nid);
+    engine::runtime::draw_flag_for_scenario(
+        r, cx + 6, cy + 6, 24, 15, app.world, nid,
+        app.selected_scenario == engine::politics::ScenarioId::WorldInFlames1920);
     hud::draw_text(r, cx + 34, cy + 9, app.world.nations[nid].name.c_str(), hud::kBrass, 164);
     draw_sbtn(kSpecCardPrevNat, "<", false, false, hud::kBrass);
     draw_sbtn(kSpecCardNextNat, ">", false, false, hud::kBrass);
@@ -4183,7 +4255,27 @@ void render_benchmark_modal(IronFrontApp& app, int ox, int oy) noexcept;
 
 void handle_main_menu_click(IronFrontApp& app, int lx, int ly) noexcept {
     if (app.wizard_step == 0) {
-        if (point_in_button(lx, ly, kWiz0BtnContinue)) {
+        if (point_in_button(lx, ly, kWiz0BtnScen1908)) {
+            if (app.selected_scenario != engine::politics::ScenarioId::Europe1908) {
+                app.selected_scenario = engine::politics::ScenarioId::Europe1908;
+                load_real_scenario(app, app.real_year, app.real_detail, false);
+                app.wizard_nation_id = 0U;
+                app.wizard_setup_edit_nation = 0U;
+                app.wizard_page = 0;
+                app.wizard_setup_page = 0;
+                app.wizard_msg.clear();
+            }
+        } else if (point_in_button(lx, ly, kWiz0BtnScen1920)) {
+            if (app.selected_scenario != engine::politics::ScenarioId::WorldInFlames1920) {
+                app.selected_scenario = engine::politics::ScenarioId::WorldInFlames1920;
+                load_real_scenario(app, app.real_year, app.real_detail, false);
+                app.wizard_nation_id = 0U;
+                app.wizard_setup_edit_nation = 0U;
+                app.wizard_page = 0;
+                app.wizard_setup_page = 0;
+                app.wizard_msg.clear();
+            }
+        } else if (point_in_button(lx, ly, kWiz0BtnContinue)) {
             if (app.sim.current_time() > 0 || quick_load_scenario(app)) {
                 app.show_main_menu = false;
                 app.show_options_modal = false;
@@ -4373,13 +4465,15 @@ void handle_main_menu_click(IronFrontApp& app, int lx, int ly) noexcept {
         } else if (point_in_button(lx, ly, kWiz2BtnBack)) {
             app.wizard_step = 2;
         } else if (point_in_button(lx, ly, kWiz2BtnPlay)) {
-            // Recargar escenario limpio para evitar acumular bonos si se reinicia desde el menú.
+            const bool is_1920_play = (app.selected_scenario == engine::politics::ScenarioId::WorldInFlames1920);
             const bool bal_virgin = (app.wizard_setup.mode == engine::politics::ScenarioPresetMode::BalancedStart);
             load_real_scenario(app, app.real_year, app.wizard_detail, bal_virgin);
             const std::uint8_t nid = (app.wizard_nation_id < app.world.nations.size())
                 ? app.wizard_nation_id : 0U;
-            engine::politics::apply_scenario_setup_1908(
-                app.world, app.sim, app.econ, app.mil, app.pm, app.politics, app.wizard_setup);
+            if (!is_1920_play || app.wizard_setup.mode != engine::politics::ScenarioPresetMode::HistoricalDefault1908) {
+                engine::politics::apply_scenario_setup_1908(
+                    app.world, app.sim, app.econ, app.mil, app.pm, app.politics, app.wizard_setup);
+            }
             for (std::size_t i = 0; i < app.world.nations.size(); ++i) {
                 app.ai.set_nation_ai_controlled(static_cast<std::uint8_t>(i), static_cast<std::uint8_t>(i) != nid);
                 app.market.set_trade_auto_initiate(static_cast<std::uint8_t>(i), true);
@@ -4464,7 +4558,9 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
         draw_bitmap_text(app.renderer, sx + 10, my + 21, step_labels[s],
                          cur ? kBrass : (done ? kGood : kMuted), 1, 132);
     }
-    draw_bitmap_text(app.renderer, mx + kMenuW - 180, my + 21, "ESCENARIO: 1908-01-01", kBrass, 1, 168);
+    const bool is_1920 = (app.selected_scenario == engine::politics::ScenarioId::WorldInFlames1920);
+    draw_bitmap_text(app.renderer, mx + kMenuW - 180, my + 21,
+                     engine::politics::scenario_date_badge_es(app.selected_scenario), kBrass, 1, 168);
 
     auto draw_wbtn = [&](const HudButton& b, bool active, Color fg, int scale = 1) {
         const SDL_Rect r{b.x + ox, b.y + oy, b.w, b.h};
@@ -4481,23 +4577,33 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
         // Título principal
         const char* title = "IRON FRONT";
         const int title_w = engine::platform::utf8_glyph_count(title) * 6 * 4 - 4;
-        draw_bitmap_text(app.renderer, mx + (kMenuW - title_w) / 2, my + 66, title, kBrass, 4);
-        const char* sub = "EUROPA · NORTE DE ÁFRICA · ANATOLIA · 1908";
+        draw_bitmap_text(app.renderer, mx + (kMenuW - title_w) / 2, my + 64, title, kBrass, 4);
+        const char* sub = is_1920
+            ? "MUNDO EN LLAMAS · POSGUERRA Y GRIPE ESPAÑOLA · 1920"
+            : "EUROPA · NORTE DE ÁFRICA · ANATOLIA · 1908";
         const int sub_w = engine::platform::utf8_glyph_count(sub) * 6 * 2 - 2;
-        draw_bitmap_text(app.renderer, mx + (kMenuW - sub_w) / 2, my + 106, sub, kCream, 2);
+        draw_bitmap_text(app.renderer, mx + (kMenuW - sub_w) / 2, my + 102, sub, kCream, 2);
 
-        // Tarjeta resumen de campaña
-        const SDL_Rect card{mx + 80, my + 144, kMenuW - 160, 140};
+        // Tarjeta resumen de campaña (compacta para alojar el selector 1908 / 1920)
+        const SDL_Rect card{mx + 80, my + 136, kMenuW - 160, 114};
         set_color(app.renderer, kSubBg);
         SDL_RenderFillRect(app.renderer, &card);
         set_color(app.renderer, kBorder);
         SDL_RenderDrawRect(app.renderer, &card);
 
-        draw_bitmap_text(app.renderer, card.x + 22, card.y + 14, "CAMPAÑA HISTÓRICA DE 1914 (INICIO: 1 DE ENERO DE 1908)", kBrass, 1, card.w - 44);
+        draw_bitmap_text(
+            app.renderer, card.x + 20, card.y + 12,
+            is_1920
+                ? "ESCENARIO 1920: MUNDO EN LLAMAS (INICIO: 1 DE ENERO DE 1920)"
+                : "CAMPAÑA HISTÓRICA DE 1914 (INICIO: 1 DE ENERO DE 1908)",
+            kBrass, 1, card.w - 40);
         draw_wrapped_bitmap_text(
-            app.renderer, card.x + 22, card.y + 34, card.w - 44, 14,
-            "Dirige una de las 30 potencias, reinos, protectorados y territorios históricos de enero de 1908. "
-            "Construye tu industria, ferrocarriles y ejército durante varios años antes del estallido de 1914.",
+            app.renderer, card.x + 20, card.y + 30, card.w - 40, 13,
+            is_1920
+                ? "Un mundo fracturado por la gripe española y el fin de los imperios. "
+                  "Antiguas colonias, protectorados y territorios exteriores son soberanos independientes."
+                : "Dirige una de las 30 potencias, reinos, protectorados y territorios históricos de enero de 1908. "
+                  "Construye tu industria, ferrocarriles y ejército antes del estallido de 1914.",
             kCream, 1);
 
         // Estadísticas rápidas de la campaña
@@ -4510,10 +4616,15 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
         }
         std::snprintf(s1, sizeof(s1), "ENTIDADES: %zu   |   PROVINCIAS: %zu   |   PROVS. DOBLE RECURSO: %d",
                       app.world.nations.size(), app.world.provinces.size(), dbl_count);
-        std::snprintf(s2, sizeof(s2), "PRIORIDAD DE RECURSOS: GRANO Y PETRÓLEO (CRÍTICO) · HIERRO, MADERA Y CARBÓN (ALTO) · PESCA (MEDIO)");
-        draw_bitmap_text(app.renderer, card.x + 22, card.y + 88, s1, kGood, 1, card.w - 44);
-        draw_bitmap_text(app.renderer, card.x + 22, card.y + 110, s2, kMuted, 1, card.w - 44);
+        std::snprintf(s2, sizeof(s2), "%s",
+                      is_1920
+                          ? "55 ESTADOS (1919-1921) · OUTMAP INDEPENDIENTES · SIN TUTELA COLONIAL"
+                          : "PRIORIDAD: GRANO Y PETRÓLEO (CRÍTICO) · HIERRO, MADERA Y CARBÓN (ALTO) · PESCA (MEDIO)");
+        draw_bitmap_text(app.renderer, card.x + 20, card.y + 72, s1, kGood, 1, card.w - 40);
+        draw_bitmap_text(app.renderer, card.x + 20, card.y + 92, s2, kMuted, 1, card.w - 40);
 
+        draw_wbtn(kWiz0BtnScen1908, !is_1920, !is_1920 ? kBrass : kMuted, 1);
+        draw_wbtn(kWiz0BtnScen1920, is_1920, is_1920 ? Color{240, 146, 92, 255} : kMuted, 1);
         draw_wbtn(kWiz0BtnContinue, true, kBrass, 1);
         draw_wbtn(kWiz0BtnStart, true, kCream, 2);
         draw_wbtn(kWiz0BtnSpectate, true, Color{128, 224, 240, 255}, 1);
@@ -4527,7 +4638,9 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
             const int mw = engine::platform::utf8_glyph_count(app.wizard_msg.c_str()) * 6;
             draw_bitmap_text(app.renderer, mx + (kMenuW - mw) / 2, my + 478, app.wizard_msg.c_str(), kWarn, 1);
         } else {
-            const char* hint = "IRON FRONT · 1908–1914 · F5 guardar · F1 ayuda · F10 alternar Modo Espectador IA.";
+            const char* hint = is_1920
+                ? "IRON FRONT · 1920 MUNDO EN LLAMAS · F5 guardar · F1 ayuda · F10 Modo Espectador IA."
+                : "IRON FRONT · 1908-1914 · F5 guardar · F1 ayuda · F10 alternar Modo Espectador IA.";
             const int hw = engine::platform::utf8_glyph_count(hint) * 6;
             draw_bitmap_text(app.renderer, mx + (kMenuW - hw) / 2, my + 478, hint, kMuted, 1);
         }
@@ -4535,7 +4648,10 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
     }
 
     if (app.wizard_step == 1) {
-        draw_bitmap_text(app.renderer, mx + 22, my + 56, "ELIGE TU FACCIÓN (1 DE ENERO DE 1908)", kBrass, 2);
+        draw_bitmap_text(
+            app.renderer, mx + 22, my + 56,
+            is_1920 ? "ELIGE TU FACCIÓN (1 DE ENERO DE 1920)" : "ELIGE TU FACCIÓN (1 DE ENERO DE 1908)",
+            kBrass, 2);
         draw_bitmap_text(app.renderer, mx + 22, my + 74, "LISTA DE ENTIDADES (POTENCIAS PRIMERO):", kMuted, 1);
 
         const int list_x = mx + 22;
@@ -4550,7 +4666,8 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
             const std::size_t nidx = static_cast<std::size_t>(start + i);
             if (nidx >= n_count) break;
             const auto& nat = app.world.nations[nidx];
-            const auto finfo = engine::runtime::get_faction_info_1908(static_cast<std::uint32_t>(nidx));
+            const auto finfo = engine::runtime::get_faction_info_for_scenario(
+                app.world, static_cast<std::uint32_t>(nidx), is_1920);
             const int ry = list_y + i * (row_h + 2);
             const bool is_sel = (static_cast<std::uint8_t>(nidx) == app.wizard_nation_id);
             const SDL_Rect row{list_x, ry, row_w, row_h};
@@ -4559,7 +4676,8 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
             set_color(app.renderer, is_sel ? kBrass : kBorder);
             SDL_RenderDrawRect(app.renderer, &row);
 
-            engine::runtime::draw_flag_1908(app.renderer, list_x + 6, ry + 5, 28, 19, static_cast<std::uint32_t>(nidx));
+            engine::runtime::draw_flag_for_scenario(
+                app.renderer, list_x + 6, ry + 5, 28, 19, app.world, static_cast<std::uint32_t>(nidx), is_1920);
             draw_bitmap_text(app.renderer, list_x + 40, ry + 5, nat.name.c_str(), is_sel ? kBrass : kCream, 1, 272);
             char meta[64];
             std::snprintf(meta, sizeof(meta), "%zu PROV. | %s",
@@ -4576,7 +4694,7 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
         // Columna derecha: Ficha resumen de la facción seleccionada
         const std::uint8_t sel_id = (app.wizard_nation_id < n_count) ? app.wizard_nation_id : 0U;
         const auto& snat = app.world.nations[sel_id];
-        const auto finfo = engine::runtime::get_faction_info_1908(sel_id);
+        const auto finfo = engine::runtime::get_faction_info_for_scenario(app.world, sel_id, is_1920);
 
         const int cx = mx + 362;
         const int cy = my + 90;
@@ -4589,7 +4707,7 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
         SDL_RenderDrawRect(app.renderer, &card);
 
         // Bandera grande + título
-        engine::runtime::draw_flag_1908(app.renderer, cx + 16, cy + 16, 84, 56, sel_id);
+        engine::runtime::draw_flag_for_scenario(app.renderer, cx + 16, cy + 16, 84, 56, app.world, sel_id, is_1920);
         draw_bitmap_text(app.renderer, cx + 114, cy + 18, snat.name.c_str(), kBrass, 2, cw - 128);
         char st_line[96], cap_line[96];
         std::snprintf(st_line, sizeof(st_line), "ESTATUS: %s | DIFICULTAD: %s", finfo.status_es, finfo.difficulty_es);
@@ -4664,7 +4782,8 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
         draw_bitmap_text(app.renderer, cx + 16, cy + 166, r3, kBrass, 1, cw - 32);
 
         SDL_RenderDrawLine(app.renderer, cx + 16, cy + 188, cx + cw - 16, cy + 188);
-        draw_bitmap_text(app.renderer, cx + 16, cy + 198, "RESUMEN HISTÓRICO (1908):", kBrass, 1);
+        draw_bitmap_text(app.renderer, cx + 16, cy + 198,
+                         is_1920 ? "RESUMEN HISTÓRICO (1920):" : "RESUMEN HISTÓRICO (1908):", kBrass, 1);
         draw_wrapped_bitmap_text(app.renderer, cx + 16, cy + 214, cw - 32, 14, finfo.summary_es, kCream, 1);
 
         draw_wbtn(kWiz1BtnBack, false, kCream, 1);
@@ -4673,8 +4792,11 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
     }
 
     if (app.wizard_step == 2) {
-        // Paso 2: Configuración de escenario (Default 1908 / Equilibrado / Personalizado por país)
-        draw_wbtn(kWizSetupPresetDef, app.wizard_setup.mode == engine::politics::ScenarioPresetMode::HistoricalDefault1908, kCream, 1);
+        // Paso 2: Configuración de escenario (Default histórico / Equilibrado / Personalizado por país)
+        const HudButton preset_def_btn{
+            kWizSetupPresetDef.x, kWizSetupPresetDef.y, kWizSetupPresetDef.w, kWizSetupPresetDef.h,
+            is_1920 ? "DEFAULT 1920 (POSGUERRA)" : "DEFAULT 1908 (HISTÓRICO)"};
+        draw_wbtn(preset_def_btn, app.wizard_setup.mode == engine::politics::ScenarioPresetMode::HistoricalDefault1908, kCream, 1);
         draw_wbtn(kWizSetupPresetBal, app.wizard_setup.mode == engine::politics::ScenarioPresetMode::BalancedStart, kCream, 1);
         draw_wbtn(kWizSetupPresetCus, app.wizard_setup.mode == engine::politics::ScenarioPresetMode::Custom, kBrass, 1);
 
@@ -4702,7 +4824,8 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
             set_color(app.renderer, is_sel ? kBrass : (is_mod ? kGood : kBorder));
             SDL_RenderDrawRect(app.renderer, &row);
 
-            engine::runtime::draw_flag_1908(app.renderer, list_x + 6, ry + 5, 28, 19, static_cast<std::uint32_t>(nidx));
+            engine::runtime::draw_flag_for_scenario(
+                app.renderer, list_x + 6, ry + 5, 28, 19, app.world, static_cast<std::uint32_t>(nidx), is_1920);
             draw_bitmap_text(app.renderer, list_x + 40, ry + 5, nat.name.c_str(), is_sel ? kBrass : kCream, 1, 200);
             if (is_mod) {
                 draw_bitmap_text(app.renderer, list_x + 252, ry + 5, "*EDIT.*", kGood, 1, 62);
@@ -4736,7 +4859,7 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
         set_color(app.renderer, kBrass);
         SDL_RenderDrawRect(app.renderer, &card);
 
-        engine::runtime::draw_flag_1908(app.renderer, cx + 14, cy + 10, 56, 38, eid);
+        engine::runtime::draw_flag_for_scenario(app.renderer, cx + 14, cy + 10, 56, 38, app.world, eid, is_1920);
         draw_bitmap_text(app.renderer, cx + 78, cy + 12, enat.name.c_str(), kBrass, 1, 278);
         char tline[96];
         std::snprintf(tline, sizeof(tline), "PERFIL: %s | MODIFICADOS: %zu",
@@ -4792,10 +4915,15 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
 
         SDL_RenderDrawLine(app.renderer, cx + 12, cy + 238, cx + cw - 12, cy + 238);
         draw_bitmap_text(app.renderer, cx + 16, cy + 246, "VENTAJAS INICIALES PREVISTAS:", kBrass, 1, cw - 32);
-        draw_wrapped_bitmap_text(app.renderer, cx + 16, cy + 262, cw - 32, 13, eprof.bonus_tag_es, kCream, 1);
+        const char* eff_bonus_tag = (is_1920 && app.wizard_setup.mode == engine::politics::ScenarioPresetMode::HistoricalDefault1908)
+            ? "Posguerra 1920: soberanía plena, gripe española (-14 moral, -30% tesoro) y outmap independientes."
+            : eprof.bonus_tag_es;
+        const char* eff_preset_name = (is_1920 && app.wizard_setup.mode == engine::politics::ScenarioPresetMode::HistoricalDefault1908)
+            ? "DEFAULT 1920 (POSGUERRA)"
+            : engine::politics::scenario_preset_name_es(app.wizard_setup.mode);
+        draw_wrapped_bitmap_text(app.renderer, cx + 16, cy + 262, cw - 32, 13, eff_bonus_tag, kCream, 1);
         char note_buf[128];
-        std::snprintf(note_buf, sizeof(note_buf), "MODO: %s | APLICABLE A JUGADOR E IA.",
-                      engine::politics::scenario_preset_name_es(app.wizard_setup.mode));
+        std::snprintf(note_buf, sizeof(note_buf), "MODO: %s | APLICABLE A JUGADOR E IA.", eff_preset_name);
         draw_bitmap_text(app.renderer, cx + 16, cy + 298, note_buf, kMuted, 1, cw - 32);
 
         draw_wbtn(kWizSetupBack, false, kCream, 1);
@@ -4808,10 +4936,10 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
     const std::size_t n_count = app.world.nations.size();
     const std::uint8_t sel_id = (app.wizard_nation_id < n_count) ? app.wizard_nation_id : 0U;
     const auto& snat = app.world.nations[sel_id];
-    const auto finfo = engine::runtime::get_faction_info_1908(sel_id);
+    const auto finfo = engine::runtime::get_faction_info_for_scenario(app.world, sel_id, is_1920);
     const auto sprof = engine::politics::effective_setup_profile(app.wizard_setup, sel_id, snat.name);
 
-    const char* hdr = "CONFIRMAR CAMPAÑA DE 1908";
+    const char* hdr = is_1920 ? "CONFIRMAR CAMPAÑA DE 1920" : "CONFIRMAR CAMPAÑA DE 1908";
     const int hw = engine::platform::utf8_glyph_count(hdr) * 6 * 2 - 2;
     draw_bitmap_text(app.renderer, mx + (kMenuW - hw) / 2, my + 62, hdr, kBrass, 2);
 
@@ -4821,17 +4949,21 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
     set_color(app.renderer, kBrass);
     SDL_RenderDrawRect(app.renderer, &card);
 
-    engine::runtime::draw_flag_1908(app.renderer, card.x + 24, card.y + 22, 108, 72, sel_id);
+    engine::runtime::draw_flag_for_scenario(app.renderer, card.x + 24, card.y + 22, 108, 72, app.world, sel_id, is_1920);
     draw_bitmap_text(app.renderer, card.x + 150, card.y + 22, snat.name.c_str(), kBrass, 2, card.w - 170);
     char cl1[96], cl2[96], cl3[128], cl4[128];
     const char* eff_status = sprof.status_overridden
         ? engine::ai::political_status_es(sprof.status_override)
         : finfo.status_es;
-    std::snprintf(cl1, sizeof(cl1), "FECHA DE INICIO: 1 DE ENERO DE 1908");
+    std::snprintf(cl1, sizeof(cl1), "%s",
+                  is_1920 ? "FECHA DE INICIO: 1 DE ENERO DE 1920" : "FECHA DE INICIO: 1 DE ENERO DE 1908");
     std::snprintf(cl2, sizeof(cl2), "CAPITAL: %s   |   PROVINCIAS: %zu", finfo.capital, snat.provinces.size());
     std::snprintf(cl3, sizeof(cl3), "ESTATUS: %s   |   DIFICULTAD: %s", eff_status, finfo.difficulty_es);
+    const char* eff_setup_label = (is_1920 && app.wizard_setup.mode == engine::politics::ScenarioPresetMode::HistoricalDefault1908)
+        ? "DEFAULT 1920 (POSGUERRA)"
+        : engine::politics::scenario_preset_name_es(app.wizard_setup.mode);
     std::snprintf(cl4, sizeof(cl4), "SETUP: %s  |  IND:%d INF:%d MIL:%d  REC:%+d%%  PAÍSES EDIT.: %zu",
-                  engine::politics::scenario_preset_name_es(app.wizard_setup.mode),
+                  eff_setup_label,
                   sprof.industry_tier, sprof.infra_tier, sprof.military_tier,
                   sprof.resource_bonus_pct, app.wizard_setup.modified_count());
     draw_bitmap_text(app.renderer, card.x + 150, card.y + 50, cl1, kGood, 1, card.w - 170);
@@ -5815,22 +5947,29 @@ void poll_events(IronFrontApp& app) noexcept {
                 if (app.show_main_menu) {
                     if (event.button.button == SDL_BUTTON_LEFT) {
                         if (app.show_spectator_setup_modal) {
-                            const int sx_m = 250, sy_m = 125, sw_m = 460;
+                            const int sx_m = 250, sy_m = 104, sw_m = 460;
                             if (lx >= sx_m + sw_m - 28 && lx < sx_m + sw_m - 8 && ly >= sy_m + 8 && ly < sy_m + 26) {
                                 app.show_spectator_setup_modal = false;
-                            } else if (lx >= sx_m + 24 && lx < sx_m + 224 && ly >= sy_m + 62 && ly < sy_m + 88) {
+                            } else if (lx >= sx_m + 24 && lx < sx_m + 224 && ly >= sy_m + 56 && ly < sy_m + 82) {
+                                app.selected_scenario = engine::politics::ScenarioId::Europe1908;
+                            } else if (lx >= sx_m + 236 && lx < sx_m + 436 && ly >= sy_m + 56 && ly < sy_m + 82) {
+                                app.selected_scenario = engine::politics::ScenarioId::WorldInFlames1920;
+                            } else if (lx >= sx_m + 24 && lx < sx_m + 224 && ly >= sy_m + 108 && ly < sy_m + 134) {
                                 app.spectator_detail = engine::geo::AdminDetailLevel::Admin1;
-                            } else if (lx >= sx_m + 236 && lx < sx_m + 436 && ly >= sy_m + 62 && ly < sy_m + 88) {
+                            } else if (lx >= sx_m + 236 && lx < sx_m + 436 && ly >= sy_m + 108 && ly < sy_m + 134) {
                                 app.spectator_detail = engine::geo::AdminDetailLevel::Country;
-                            } else if (lx >= sx_m + 24 && lx < sx_m + 436 && ly >= sy_m + 120 && ly < sy_m + 150) {
+                            } else if (lx >= sx_m + 24 && lx < sx_m + 436 && ly >= sy_m + 166 && ly < sy_m + 196) {
+                                const bool is_1920_spec = (app.selected_scenario == engine::politics::ScenarioId::WorldInFlames1920);
                                 app.show_spectator_setup_modal = false;
                                 load_real_scenario(app, app.real_year, app.spectator_detail, false);
-                                engine::politics::ScenarioSetupConfig spec_cfg;
-                                spec_cfg.mode = engine::politics::ScenarioPresetMode::HistoricalDefault1908;
-                                engine::politics::apply_scenario_setup_1908(
-                                    app.world, app.sim, app.econ, app.mil, app.pm, app.politics, spec_cfg);
+                                if (!is_1920_spec) {
+                                    engine::politics::ScenarioSetupConfig spec_cfg;
+                                    spec_cfg.mode = engine::politics::ScenarioPresetMode::HistoricalDefault1908;
+                                    engine::politics::apply_scenario_setup_1908(
+                                        app.world, app.sim, app.econ, app.mil, app.pm, app.politics, spec_cfg);
+                                }
                                 enter_spectator_mode(app);
-                            } else if (lx >= sx_m + 24 && lx < sx_m + 436 && ly >= sy_m + 174 && ly < sy_m + 204) {
+                            } else if (lx >= sx_m + 24 && lx < sx_m + 436 && ly >= sy_m + 220 && ly < sy_m + 250) {
                                 app.show_spectator_setup_modal = false;
                                 load_real_scenario(app, app.real_year, app.spectator_detail, true);
                                 engine::politics::ScenarioSetupConfig spec_cfg;
@@ -5838,7 +5977,7 @@ void poll_events(IronFrontApp& app) noexcept {
                                 engine::politics::apply_scenario_setup_1908(
                                     app.world, app.sim, app.econ, app.mil, app.pm, app.politics, spec_cfg);
                                 enter_spectator_mode(app);
-                            } else if (lx >= sx_m + 160 && lx < sx_m + 300 && ly >= sy_m + 236 && ly < sy_m + 262) {
+                            } else if (lx >= sx_m + 160 && lx < sx_m + 300 && ly >= sy_m + 282 && ly < sy_m + 308) {
                                 app.show_spectator_setup_modal = false;
                             }
                         } else if (app.show_options_modal) {
@@ -7000,10 +7139,6 @@ void poll_events(IronFrontApp& app) noexcept {
                                 std::uint32_t pid = 0;
                                 dip.propose_agreement(me, other, engine::ai::DiplomaticProposalKind::NonAggression, "estabilidad", &pid);
                                 app.ai_dip_status = "Propuesta de no agresión enviada";
-                            } else if (point_in_button(lx, ly, kAIBtnDipAlly)) {
-                                std::uint32_t pid = 0;
-                                dip.propose_agreement(me, other, engine::ai::DiplomaticProposalKind::Alliance, "cooperación", &pid);
-                                app.ai_dip_status = "Propuesta de alianza enviada";
                             }
                         } else if (app.ai_dip_subview == 1) {
                             const auto pend = app.ai.diplomacy().pending_proposals_for(me);
@@ -9747,9 +9882,77 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
     }
     app->feedback.update(delta_seconds);
     ensure_notification_preferences_loaded(*app);
-    if (app->sim.current_time() != app->last_news_collect_time) {
-        app->newspaper.collect_events_now(app->sim.current_time());
-        app->last_news_collect_time = app->sim.current_time();
+    const engine::simulation::WorldTime cur_sim_t = app->sim.current_time();
+    if (app->last_blockade_sync_t < 0 ||
+        (cur_sim_t - app->last_blockade_sync_t) >= 900 ||
+        cur_sim_t < app->last_blockade_sync_t) {
+        app->last_blockade_sync_t = cur_sim_t;
+        const auto& ngraph = app->mil.naval_graph();
+        std::array<std::uint16_t, engine::economy::kMaxMarketOnMapNations> total_ports = {};
+        std::vector<engine::economy::WorldMarket::PhysicalPortBlockade> blk_ports;
+        if (ngraph.is_built()) {
+            struct WarshipPos {
+                std::uint8_t owner = 0xFFU;
+                std::uint32_t node_id = engine::military::kInvalidNavalNode;
+                float x = 0.0f;
+                float y = 0.0f;
+            };
+            std::vector<WarshipPos> warships;
+            for (const auto& a : app->mil.armies()) {
+                if (!a.is_alive() || a.domain != engine::military::UnitDomain::Naval) continue;
+                bool is_combat_ship = false;
+                for (const auto& ug : a.units) {
+                    if (ug.quantity <= 0) continue;
+                    if (ug.type == engine::military::UnitType::Submarine ||
+                        ug.type == engine::military::UnitType::Cruiser ||
+                        ug.type == engine::military::UnitType::Battleship) {
+                        is_combat_ship = true;
+                        break;
+                    }
+                }
+                if (!is_combat_ship) continue;
+                float wx = 0.0f, wy = 0.0f;
+                app->mil.army_world_position(a, cur_sim_t, wx, wy);
+                warships.push_back({a.owner_nation, a.naval_node_id, wx, wy});
+            }
+            constexpr float kBlockadeRadiusSq = 34.0f * 34.0f;
+            for (const auto& p : app->world.provinces) {
+                if (!p.is_coastal || p.nation_id >= engine::economy::kMaxMarketOnMapNations) continue;
+                const auto& pnodes = ngraph.ports_for_province(p.id);
+                if (pnodes.empty()) continue;
+                ++total_ports[p.nation_id];
+                std::uint8_t blockader = 0xFFU;
+                for (const auto& ws : warships) {
+                    if (ws.owner == p.nation_id) continue;
+                    if (!app->ai.diplomacy().is_at_war(ws.owner, p.nation_id)) continue;
+                    bool near_port = false;
+                    for (std::uint32_t pn : pnodes) {
+                        if (ws.node_id == pn) { near_port = true; break; }
+                        const auto* nd = ngraph.node(pn);
+                        if (nd == nullptr) continue;
+                        const float dx = ws.x - nd->x;
+                        const float dy = ws.y - nd->y;
+                        if (dx * dx + dy * dy <= kBlockadeRadiusSq) { near_port = true; break; }
+                        for (const auto& ed : nd->edges) {
+                            if (ed.to == ws.node_id) { near_port = true; break; }
+                        }
+                        if (near_port) break;
+                    }
+                    if (near_port) {
+                        blockader = ws.owner;
+                        break;
+                    }
+                }
+                if (blockader != 0xFFU) {
+                    blk_ports.push_back({p.id, p.nation_id, blockader});
+                }
+            }
+        }
+        app->market.sync_physical_port_blockades(blk_ports, total_ports, cur_sim_t);
+    }
+    if (cur_sim_t != app->last_news_collect_time) {
+        app->newspaper.collect_events_now(cur_sim_t);
+        app->last_news_collect_time = cur_sim_t;
         // Notificaciones visuales/auditivas de nuevos sucesos importantes o alertas filtradas por el jugador.
         const auto& arts = app->newspaper.all_articles();
         const auto& nprefs = app->newspaper.notification_preferences();
@@ -10021,6 +10224,259 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                     const SDL_Rect dr{dx, dy, 2, 2};
                     SDL_RenderFillRect(app->renderer, &dr);
                 }
+            }
+        }
+
+        // Rutas comerciales marítimas reales sobre el mar (activas y bloqueadas por flotas).
+        if (app->filter_routes && ngraph.is_built()) {
+            const auto& ags = app->market.agreements();
+            const std::size_t blk_cnt = app->market.physical_blockaded_ports().size();
+            const bool need_rebuild =
+                (app->last_sea_route_rebuild_t < 0) ||
+                (app->last_sea_route_ag_count != ags.size()) ||
+                (app->last_sea_route_blk_count != blk_cnt) ||
+                ((sim_now - app->last_sea_route_rebuild_t) >= engine::simulation::kSecondsPerHour * 6) ||
+                (sim_now < app->last_sea_route_rebuild_t);
+
+            if (need_rebuild) {
+                app->last_sea_route_rebuild_t = sim_now;
+                app->last_sea_route_ag_count = ags.size();
+                app->last_sea_route_blk_count = blk_cnt;
+                app->sea_trade_routes.clear();
+
+                const std::size_t n_count = app->world.nations.size();
+                std::vector<std::vector<std::uint16_t>> nat_ports(n_count);
+                for (const auto& p : app->world.provinces) {
+                    if (!p.is_coastal || p.nation_id >= n_count) continue;
+                    if (ngraph.primary_port_for_province(p.id) == engine::military::kInvalidNavalNode) continue;
+                    nat_ports[p.nation_id].push_back(p.id);
+                }
+                for (std::size_t ni = 0; ni < n_count; ++ni) {
+                    auto& plist = nat_ports[ni];
+                    std::sort(plist.begin(), plist.end(), [&](std::uint16_t a, std::uint16_t b) {
+                        const bool ba = app->market.is_port_blockaded(a);
+                        const bool bb = app->market.is_port_blockaded(b);
+                        if (ba != bb) return ba;
+                        const int ha = static_cast<int>(app->pm.building_level(a, engine::province::BuildingType::Harbor));
+                        const int hb = static_cast<int>(app->pm.building_level(b, engine::province::BuildingType::Harbor));
+                        if (ha != hb) return ha > hb;
+                        return a < b;
+                    });
+                    if (plist.size() > 3U) plist.resize(3U);
+                }
+
+                struct PairAgg {
+                    std::uint16_t a = 0U;
+                    std::uint16_t b = 0U;
+                    std::uint16_t count = 0U;
+                    bool blockaded = false;
+                };
+                std::vector<PairAgg> pairs;
+                pairs.reserve(64U);
+                for (const auto& ag : ags) {
+                    if (!ag.is_open_contract()) continue;
+                    const bool is_sea = (ag.route_kind == engine::economy::TradeRouteKind::Maritime ||
+                                         ag.route_kind == engine::economy::TradeRouteKind::Colonial ||
+                                         ag.state == engine::economy::ContractState::SuspendedBlockade);
+                    if (!is_sea) continue;
+                    const std::uint16_t a = std::min(ag.actor_a, ag.actor_b);
+                    const std::uint16_t b = std::max(ag.actor_a, ag.actor_b);
+                    const bool blk = app->market.is_blockaded(a, b);
+                    bool found = false;
+                    for (auto& pa : pairs) {
+                        if (pa.a == a && pa.b == b) {
+                            ++pa.count;
+                            pa.blockaded = pa.blockaded || blk;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) pairs.push_back({a, b, 1U, blk});
+                }
+
+                const std::uint8_t pnat = active_player_nation(*app);
+                std::sort(pairs.begin(), pairs.end(), [&](const PairAgg& x, const PairAgg& y) {
+                    if (x.blockaded != y.blockaded) return x.blockaded;
+                    const bool xp = (x.a == pnat || x.b == pnat);
+                    const bool yp = (y.a == pnat || y.b == pnat);
+                    if (xp != yp) return xp;
+                    return x.count > y.count;
+                });
+
+                const std::size_t max_routes = 44U;
+                std::vector<std::uint32_t> npath;
+                for (const auto& pa : pairs) {
+                    if (app->sea_trade_routes.size() >= max_routes && !pa.blockaded &&
+                        pa.a != pnat && pa.b != pnat) {
+                        continue;
+                    }
+                    const bool b_out = engine::economy::is_outmap_actor(pa.b);
+                    if (!b_out) {
+                        if (pa.a >= n_count || pa.b >= n_count) continue;
+                        if (nat_ports[pa.a].empty() || nat_ports[pa.b].empty()) continue;
+                        std::uint16_t best_pa = engine::world::kNoProvince;
+                        std::uint16_t best_pb = engine::world::kNoProvince;
+                        float best_dist = 1e9f;
+                        std::vector<std::uint32_t> best_path;
+                        for (std::uint16_t p1 : nat_ports[pa.a]) {
+                            for (std::uint16_t p2 : nat_ports[pa.b]) {
+                                npath.clear();
+                                float d = 0.0f;
+                                if (ngraph.find_path_between_provinces(p1, p2, npath, d) &&
+                                    npath.size() >= 2U && d < best_dist) {
+                                    best_dist = d;
+                                    best_pa = p1;
+                                    best_pb = p2;
+                                    best_path = npath;
+                                }
+                            }
+                        }
+                        if (best_path.size() < 2U) continue;
+                        IronFrontApp::CachedSeaTradeRoute route;
+                        route.actor_a = pa.a;
+                        route.actor_b = pa.b;
+                        route.port_a = best_pa;
+                        route.port_b = best_pb;
+                        route.agreement_count = pa.count;
+                        route.blockaded = app->market.is_port_blockaded(best_pa) ||
+                                          app->market.is_port_blockaded(best_pb) || pa.blockaded;
+                        route.is_outmap = false;
+                        if (const auto* n0 = ngraph.node(best_path.front())) {
+                            route.pts.emplace_back(n0->land_x, n0->land_y);
+                        }
+                        for (std::uint32_t nid : best_path) {
+                            if (const auto* nd = ngraph.node(nid)) {
+                                route.pts.emplace_back(nd->x, nd->y);
+                            }
+                        }
+                        if (const auto* nl = ngraph.node(best_path.back())) {
+                            route.pts.emplace_back(nl->land_x, nl->land_y);
+                        }
+                        app->sea_trade_routes.push_back(std::move(route));
+                    } else if (pa.a < n_count && !nat_ports[pa.a].empty()) {
+                        const std::uint16_t p1 = nat_ports[pa.a].front();
+                        std::uint32_t cur = ngraph.primary_port_for_province(p1);
+                        const auto* start_nd = ngraph.node(cur);
+                        if (start_nd == nullptr) continue;
+                        IronFrontApp::CachedSeaTradeRoute route;
+                        route.actor_a = pa.a;
+                        route.actor_b = pa.b;
+                        route.port_a = p1;
+                        route.agreement_count = pa.count;
+                        route.blockaded = app->market.is_port_blockaded(p1) || pa.blockaded;
+                        route.is_outmap = true;
+                        route.pts.emplace_back(start_nd->land_x, start_nd->land_y);
+                        route.pts.emplace_back(start_nd->x, start_nd->y);
+                        // Avanzar hacia mar abierto (priorizando bordes occidentales/meridionales).
+                        std::uint32_t prev = cur;
+                        for (int step = 0; step < 3; ++step) {
+                            const auto* cnd = ngraph.node(cur);
+                            if (cnd == nullptr) break;
+                            std::uint32_t next_nd = engine::military::kInvalidNavalNode;
+                            float best_sc = -1e9f;
+                            for (const auto& ed : cnd->edges) {
+                                if (ed.to == prev) continue;
+                                const auto* nb = ngraph.node(ed.to);
+                                if (nb == nullptr || nb->kind != engine::military::NavalNodeKind::SeaZone) continue;
+                                const float sc = (start_nd->x - nb->x) * 0.65f + (nb->y - start_nd->y) * 0.35f +
+                                                 static_cast<float>(nb->edges.size()) * 2.0f;
+                                if (sc > best_sc) {
+                                    best_sc = sc;
+                                    next_nd = ed.to;
+                                }
+                            }
+                            if (next_nd == engine::military::kInvalidNavalNode) break;
+                            prev = cur;
+                            cur = next_nd;
+                            if (const auto* n_sel = ngraph.node(cur)) {
+                                route.pts.emplace_back(n_sel->x, n_sel->y);
+                            }
+                        }
+                        if (route.pts.size() >= 3U) {
+                            app->sea_trade_routes.push_back(std::move(route));
+                        }
+                    }
+                }
+            }
+
+            // Renderizado de rutas marítimas comerciales (línea punteada animada + alerta roja en bloqueos).
+            ++app->sea_route_anim_tick;
+            const float dash_phase = std::fmod(static_cast<float>(app->sea_route_anim_tick) * 0.14f, 10.0f);
+            const std::uint8_t pnat_r = active_player_nation(*app);
+            auto draw_sea_dash = [&](int x0, int y0, int x1, int y1, Color col, bool thick) {
+                const float sdx = static_cast<float>(x1 - x0);
+                const float sdy = static_cast<float>(y1 - y0);
+                const float len = std::hypot(sdx, sdy);
+                if (len < 1.0f) return;
+                const float tx = sdx / len;
+                const float ty = sdy / len;
+                const float nx = -ty;
+                const float ny = tx;
+                if (thick) {
+                    set_color(app->renderer, Color{18, 28, 36, static_cast<std::uint8_t>(col.a / 2)});
+                    SDL_RenderDrawLine(app->renderer,
+                                       x0 + static_cast<int>(std::lround(nx)),
+                                       y0 + static_cast<int>(std::lround(ny)),
+                                       x1 + static_cast<int>(std::lround(nx)),
+                                       y1 + static_cast<int>(std::lround(ny)));
+                }
+                set_color(app->renderer, col);
+                for (float d = -dash_phase; d < len; d += 10.0f) {
+                    const float a = std::max(0.0f, d);
+                    const float b = std::min(len, d + 5.5f);
+                    if (b <= a) continue;
+                    const int px0 = static_cast<int>(std::lround(static_cast<float>(x0) + tx * a));
+                    const int py0 = static_cast<int>(std::lround(static_cast<float>(y0) + ty * a));
+                    const int px1 = static_cast<int>(std::lround(static_cast<float>(x0) + tx * b));
+                    const int py1 = static_cast<int>(std::lround(static_cast<float>(y0) + ty * b));
+                    SDL_RenderDrawLine(app->renderer, px0, py0, px1, py1);
+                    if (thick) {
+                        SDL_RenderDrawLine(app->renderer, px0, py0 + 1, px1, py1 + 1);
+                    }
+                }
+            };
+
+            for (const auto& r : app->sea_trade_routes) {
+                if (r.pts.size() < 2U) continue;
+                const bool is_player = (r.actor_a == pnat_r || r.actor_b == pnat_r);
+                const Color col = r.blockaded
+                    ? Color{242, 86, 64, 235}
+                    : (is_player ? Color{96, 218, 206, 185} : Color{176, 208, 198, 108});
+                const bool thick = r.blockaded || is_player;
+                for (std::size_t i = 0; i + 1U < r.pts.size(); ++i) {
+                    if (!engine::runtime::world_bbox_visible(
+                            std::min(r.pts[i].first, r.pts[i + 1U].first),
+                            std::min(r.pts[i].second, r.pts[i + 1U].second),
+                            std::max(r.pts[i].first, r.pts[i + 1U].first),
+                            std::max(r.pts[i].second, r.pts[i + 1U].second),
+                            vis_world, 20.0f)) {
+                        continue;
+                    }
+                    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+                    app->camera.world_to_screen(r.pts[i].first, r.pts[i].second, x0, y0);
+                    app->camera.world_to_screen(r.pts[i + 1U].first, r.pts[i + 1U].second, x1, y1);
+                    draw_sea_dash(ox + x0, oy + kTopBarHeight + y0,
+                                  ox + x1, oy + kTopBarHeight + y1, col, thick);
+                }
+            }
+
+            // Marcador rojo en puertos físicamente bloqueados por flotas enemigas.
+            for (const auto& bp : app->market.physical_blockaded_ports()) {
+                const std::uint32_t pn = ngraph.primary_port_for_province(bp.province_id);
+                const auto* nd = ngraph.node(pn);
+                if (nd == nullptr) continue;
+                if (!engine::runtime::world_bbox_visible(nd->x, nd->y, nd->x, nd->y, vis_world, 16.0f)) continue;
+                int sx = 0, sy = 0;
+                app->camera.world_to_screen(nd->x, nd->y, sx, sy);
+                const int cx = ox + sx;
+                const int cy = oy + kTopBarHeight + sy;
+                set_color(app->renderer, Color{28, 12, 12, 230});
+                const SDL_Rect bg{cx - 6, cy - 6, 12, 12};
+                SDL_RenderFillRect(app->renderer, &bg);
+                set_color(app->renderer, Color{246, 86, 62, 255});
+                SDL_RenderDrawRect(app->renderer, &bg);
+                SDL_RenderDrawLine(app->renderer, cx - 4, cy - 4, cx + 4, cy + 4);
+                SDL_RenderDrawLine(app->renderer, cx + 4, cy - 4, cx - 4, cy + 4);
             }
         }
 
@@ -13164,7 +13620,6 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                 draw_btn_offset(kAIBtnDipBreak, false, Color{240, 110, 95, 255});
                 draw_btn_offset(kAIBtnDipWar, false, Color{240, 120, 100, 255});
                 draw_btn_offset(kAIBtnDipPact, false, kTextCream);
-                draw_btn_offset(kAIBtnDipAlly, false, Color{120, 230, 145, 255});
             } else if (app->ai_dip_subview == 1) {
                 const auto pend = dip.pending_proposals_for(nid);
                 if (pend.empty()) {
@@ -13913,34 +14368,48 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
     // 2e-ter. Modal de Configuración para Modo Espectador (Histórico vs Equilibrado / Provincias vírgenes)
     if (app->show_main_menu && app->show_spectator_setup_modal) {
         namespace hud = engine::runtime::hud;
-        const int sx_m = ox + 250, sy_m = oy + 125, sw_m = 460, sh_m = 278;
+        const bool is_1920_spec = (app->selected_scenario == engine::politics::ScenarioId::WorldInFlames1920);
+        const int sx_m = ox + 250, sy_m = oy + 104, sw_m = 460, sh_m = 324;
         hud::fill_rc(app->renderer, sx_m - 6, sy_m - 6, sw_m + 12, sh_m + 12, Color{8, 12, 16, 195});
         hud::draw_panel(app->renderer, sx_m, sy_m, sw_m, sh_m, true);
-        hud::draw_text(app->renderer, sx_m + 18, sy_m + 13, "MODO ESPECTADOR (IA vs IA) — CONFIGURACIÓN", hud::kBrass, 380);
+        hud::draw_text(app->renderer, sx_m + 18, sy_m + 13, "MODO ESPECTADOR (IA vs IA) - CONFIGURACIÓN", hud::kBrass, 380);
         hud::draw_button_box(app->renderer, sx_m + sw_m - 28, sy_m + 8, 20, 18, "X", false,
-                             point_in_button(app->mouse_lx, app->mouse_ly, HudButton{250 + sw_m - 28, 133, 20, 18, "X"}), hud::kCream);
+                             point_in_button(app->mouse_lx, app->mouse_ly, HudButton{250 + sw_m - 28, 112, 20, 18, "X"}), hud::kCream);
 
-        hud::draw_text(app->renderer, sx_m + 24, sy_m + 44, "NIVEL DE DETALLE DEL MAPA:", hud::kMuted, 320);
-        hud::draw_button_box(app->renderer, sx_m + 24, sy_m + 62, 200, 26, "PROVINCIAS (N2)",
+        hud::draw_text(app->renderer, sx_m + 24, sy_m + 38, "ESCENARIO HISTÓRICO:", hud::kMuted, 320);
+        hud::draw_button_box(app->renderer, sx_m + 24, sy_m + 56, 200, 26, "1908: VÍSPERAS",
+                             !is_1920_spec,
+                             point_in_button(app->mouse_lx, app->mouse_ly, HudButton{274, 160, 200, 26, ""}), hud::kBrass);
+        hud::draw_button_box(app->renderer, sx_m + 236, sy_m + 56, 200, 26, "1920: MUNDO EN LLAMAS",
+                             is_1920_spec,
+                             point_in_button(app->mouse_lx, app->mouse_ly, HudButton{486, 160, 200, 26, ""}),
+                             Color{240, 146, 92, 255});
+
+        hud::draw_text(app->renderer, sx_m + 24, sy_m + 90, "NIVEL DE DETALLE DEL MAPA:", hud::kMuted, 320);
+        hud::draw_button_box(app->renderer, sx_m + 24, sy_m + 108, 200, 26, "PROVINCIAS (N2)",
                              app->spectator_detail == engine::geo::AdminDetailLevel::Admin1,
-                             point_in_button(app->mouse_lx, app->mouse_ly, HudButton{274, 187, 200, 26, ""}), hud::kCream);
-        hud::draw_button_box(app->renderer, sx_m + 236, sy_m + 62, 200, 26, "PAÍSES (N1)",
+                             point_in_button(app->mouse_lx, app->mouse_ly, HudButton{274, 212, 200, 26, ""}), hud::kCream);
+        hud::draw_button_box(app->renderer, sx_m + 236, sy_m + 108, 200, 26, "PAÍSES (N1)",
                              app->spectator_detail == engine::geo::AdminDetailLevel::Country,
-                             point_in_button(app->mouse_lx, app->mouse_ly, HudButton{486, 187, 200, 26, ""}), hud::kCream);
+                             point_in_button(app->mouse_lx, app->mouse_ly, HudButton{486, 212, 200, 26, ""}), hud::kCream);
 
-        hud::draw_text(app->renderer, sx_m + 24, sy_m + 102, "MODO DE PARTIDA:", hud::kMuted, 320);
-        hud::draw_button_box(app->renderer, sx_m + 24, sy_m + 120, 412, 30, "MODO HISTÓRICO (1908)",
-                             false, point_in_button(app->mouse_lx, app->mouse_ly, HudButton{274, 245, 412, 30, ""}), hud::kBrass);
-        hud::draw_text(app->renderer, sx_m + 28, sy_m + 154,
-                       "Potencias, infraestructura, pactos, colonias y ejércitos de 1908.", hud::kCream, 404);
+        hud::draw_text(app->renderer, sx_m + 24, sy_m + 148, "MODO DE PARTIDA:", hud::kMuted, 320);
+        hud::draw_button_box(app->renderer, sx_m + 24, sy_m + 166, 412, 30,
+                             is_1920_spec ? "MODO HISTÓRICO (1920)" : "MODO HISTÓRICO (1908)",
+                             false, point_in_button(app->mouse_lx, app->mouse_ly, HudButton{274, 270, 412, 30, ""}), hud::kBrass);
+        hud::draw_text(app->renderer, sx_m + 28, sy_m + 200,
+                       is_1920_spec
+                           ? "55 estados (1919-21), gripe española, outmap y colonias soberanos."
+                           : "Potencias, infraestructura, pactos, colonias y ejércitos de 1908.",
+                       hud::kCream, 404);
 
-        hud::draw_button_box(app->renderer, sx_m + 24, sy_m + 174, 412, 30, "MODO EQUILIBRADO (PROVINCIAS VÍRGENES)",
-                             false, point_in_button(app->mouse_lx, app->mouse_ly, HudButton{274, 299, 412, 30, ""}), hud::kCyan);
-        hud::draw_text(app->renderer, sx_m + 28, sy_m + 208,
+        hud::draw_button_box(app->renderer, sx_m + 24, sy_m + 220, 412, 30, "MODO EQUILIBRADO (PROVINCIAS VÍRGENES)",
+                             false, point_in_button(app->mouse_lx, app->mouse_ly, HudButton{274, 324, 412, 30, ""}), hud::kCyan);
+        hud::draw_text(app->renderer, sx_m + 28, sy_m + 254,
                        "Todas las provincias vírgenes (0 edificios) y salida neutral justa.", hud::kCream, 404);
 
-        hud::draw_button_box(app->renderer, sx_m + 160, sy_m + 236, 140, 26, "CANCELAR",
-                             false, point_in_button(app->mouse_lx, app->mouse_ly, HudButton{410, 361, 140, 26, ""}), hud::kMuted);
+        hud::draw_button_box(app->renderer, sx_m + 160, sy_m + 282, 140, 26, "CANCELAR",
+                             false, point_in_button(app->mouse_lx, app->mouse_ly, HudButton{410, 386, 140, 26, ""}), hud::kMuted);
     }
 
     // 2e-cuarto. Modal de Resultados del Benchmark del motor
@@ -14615,6 +15084,7 @@ void on_shutdown(void* user_data) noexcept {
     app->res_icon_cache.clear();
     app->building_sprite_cache.clear();
     app->font_atlas.clear();
+    engine::runtime::sync_global_flag_override(nullptr, false);
     g_micro_badge_atlas = nullptr;
     app->micro_badge_atlas.clear();
     app->hoi4_labels.clear();

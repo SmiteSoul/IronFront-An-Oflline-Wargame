@@ -197,7 +197,8 @@ void WorldMarket::resolve_outmap_overlords() noexcept {
     }
 
     for (OutmapNation& om : outmap_nations_) {
-        if (!om.active || om.status == OutmapPoliticalStatus::Sovereign || om.overlord_name_es[0] == '\0') {
+        if (!om.active || config_.all_outmap_independent ||
+            om.status == OutmapPoliticalStatus::Sovereign || om.overlord_name_es[0] == '\0') {
             om.overlord_actor_id = kInvalidTraderActorId;
             om.overlord_efficiency_bonus_pct = 0;
             om.overlord_fee_discount_pct = 0;
@@ -420,13 +421,65 @@ void WorldMarket::init_default_outmap_nations() noexcept {
         copy_cstr(om.name_es, sizeof(om.name_es), pre.name_es);
         copy_cstr(om.region_es, sizeof(om.region_es), pre.region_es);
         om.specialty = pre.specialty;
-        om.status = pre.status;
-        copy_cstr(om.overlord_name_es, sizeof(om.overlord_name_es), pre.overlord_es);
-        om.money = pre.money;
+        if (config_.all_outmap_independent) {
+            om.status = OutmapPoliticalStatus::Sovereign;
+            om.overlord_name_es[0] = '\0';
+            om.overlord_actor_id = kInvalidTraderActorId;
+            om.overlord_efficiency_bonus_pct = 0;
+            om.overlord_fee_discount_pct = 0;
+            // Renombrado temático post-Gran Guerra para ex-colonias y protectorados
+            const char* key = pre.collision_key;
+            if (std::strcmp(key, "canada") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Canadá");
+            else if (std::strcmp(key, "terranova") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Estado Libre de Terranova");
+            else if (std::strcmp(key, "cuba") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República Libre de Cuba");
+            else if (std::strcmp(key, "panama") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República Soberana de Panamá");
+            else if (std::strcmp(key, "dominicana") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República Dominicana Libre");
+            else if (std::strcmp(key, "trinidad") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Federación del Caribe");
+            else if (std::strcmp(key, "surinam") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de las Guayanas");
+            else if (std::strcmp(key, "oman") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Sultanato Libre de Omán");
+            else if (std::strcmp(key, "afganistan") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Reino de Afganistán");
+            else if (std::strcmp(key, "bujara") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Turquestán");
+            else if (std::strcmp(key, "sudafrica") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República Sudafricana");
+            else if (std::strcmp(key, "nigeria") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República Federal de Nigeria");
+            else if (std::strcmp(key, "kenia") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Federación de África Oriental");
+            else if (std::strcmp(key, "rodesia") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República del Zambeze");
+            else if (std::strcmp(key, "aof") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Unión de África Occidental");
+            else if (std::strcmp(key, "aef") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República Ecuatorial Libre");
+            else if (std::strcmp(key, "madagascar") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Madagascar");
+            else if (std::strcmp(key, "tanganica") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Tanganica");
+            else if (std::strcmp(key, "camerun") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Camerún");
+            else if (std::strcmp(key, "namibia") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Estado Libre de Namibia");
+            else if (std::strcmp(key, "congo") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República del Congo");
+            else if (std::strcmp(key, "angola") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Angola");
+            else if (std::strcmp(key, "mozambique") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Mozambique");
+            else if (std::strcmp(key, "eritrea") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Eritrea y Somalia");
+            else if (std::strcmp(key, "guinea espanola") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Guinea y Sáhara");
+            else if (std::strcmp(key, "india") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Unión de la India");
+            else if (std::strcmp(key, "birmania") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Birmania");
+            else if (std::strcmp(key, "malasia") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Federación Malaya y Ceilán");
+            else if (std::strcmp(key, "borneo") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Estado de Borneo Libre");
+            else if (std::strcmp(key, "indias orientales") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Nusantara");
+            else if (std::strcmp(key, "indochina") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Unión de Indochina");
+            else if (std::strcmp(key, "china") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de China");
+            else if (std::strcmp(key, "corea") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Corea");
+            else if (std::strcmp(key, "filipinas") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República Filipina");
+            else if (std::strcmp(key, "australia") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Australia");
+            else if (std::strcmp(key, "nueva zelanda") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "República de Aotearoa");
+            else if (std::strcmp(key, "nueva guinea") == 0) copy_cstr(om.name_es, sizeof(om.name_es), "Estado de Papúa y Pacífico");
+            // Golpe de gripe española y dislocación comercial global (1920): -20% reservas
+            om.money = (pre.money * 80LL) / 100LL;
+            for (std::size_t r = 0; r < kTradableResourceCount; ++r) {
+                om.stock[r] = (pre.stock[r] * 80LL) / 100LL;
+            }
+        } else {
+            om.status = pre.status;
+            copy_cstr(om.overlord_name_es, sizeof(om.overlord_name_es), pre.overlord_es);
+            om.money = pre.money;
+            om.stock = pre.stock;
+        }
         om.base_daily_income = pre.daily_income;
         om.tariff_pct = pre.tariff_pct;
         om.is_maritime_only = true;
-        om.stock = pre.stock;
         om.daily_prod = pre.prod;
         om.daily_cons = pre.cons;
         om.policy = DarkestHourTradePolicy::make_default(config_.enable_outmap_auto_trade);
@@ -446,8 +499,9 @@ void WorldMarket::init_default_outmap_nations() noexcept {
                 om.policy.rules[r].intent = ResourceTradeIntent::Export;
             }
         }
-        copy_cstr(om.policy.last_action_es, sizeof(om.policy.last_action_es), "Autonomía Outmap");
-        om.relation_score.fill(10);
+        copy_cstr(om.policy.last_action_es, sizeof(om.policy.last_action_es),
+                  config_.all_outmap_independent ? "Soberanía 1920" : "Autonomía Outmap");
+        om.relation_score.fill(config_.all_outmap_independent ? 0 : 10);
         om.embargo_onmap.fill(false);
         om.restriction_onmap.fill(false);
         om.blockade_onmap.fill(false);
@@ -980,6 +1034,12 @@ bool WorldMarket::set_maritime_blockade(std::uint16_t source_actor, std::uint16_
     if (!initialized_ || source_actor == target_actor || !is_valid_actor(source_actor) || !is_valid_actor(target_actor)) {
         return false;
     }
+    if (physical_blockade_tracking_) {
+        const simulation::WorldTime now = (sim_ != nullptr) ? sim_->current_time() : 0;
+        push_alert(now, ResourceId::Money, source_actor,
+                   "El bloqueo marítimo requiere flotas navales frente a los puertos enemigos.");
+        return false;
+    }
     const simulation::WorldTime now = (sim_ != nullptr) ? sim_->current_time() : 0;
     if (source_actor < onmap_nation_count_ && target_actor < onmap_nation_count_) {
         blockade_onmap_[source_actor][target_actor] = active;
@@ -998,6 +1058,88 @@ bool WorldMarket::set_maritime_blockade(std::uint16_t source_actor, std::uint16_
     refresh_restriction_states(now);
     diagnostics_.market_checksum = compute_checksum();
     return true;
+}
+
+void WorldMarket::sync_physical_port_blockades(
+    const std::vector<PhysicalPortBlockade>& blockaded_ports,
+    const std::array<std::uint16_t, kMaxMarketOnMapNations>& total_coastal_ports,
+    simulation::WorldTime now) noexcept {
+    const bool first_enable = !physical_blockade_tracking_;
+    physical_blockade_tracking_ = true;
+
+    bool changed = first_enable || (blockaded_ports.size() != blockaded_ports_.size());
+    if (!changed) {
+        for (std::size_t i = 0U; i < blockaded_ports.size(); ++i) {
+            if (blockaded_ports[i].province_id != blockaded_ports_[i].province_id ||
+                blockaded_ports[i].owner_nation != blockaded_ports_[i].owner_nation ||
+                blockaded_ports[i].blockader_nation != blockaded_ports_[i].blockader_nation) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (!changed) {
+        for (std::size_t i = 0U; i < onmap_nation_count_ && i < kMaxMarketOnMapNations; ++i) {
+            if (total_coastal_ports[i] != total_coastal_ports_[i]) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (!changed) return;
+
+    const auto prev_pct = nation_blockade_pct_;
+    blockaded_ports_ = blockaded_ports;
+    total_coastal_ports_ = total_coastal_ports;
+    blockaded_port_counts_.fill(0U);
+    nation_blockade_pct_.fill(0);
+
+    for (const auto& bp : blockaded_ports_) {
+        if (bp.owner_nation < kMaxMarketOnMapNations) {
+            ++blockaded_port_counts_[bp.owner_nation];
+        }
+    }
+    for (std::size_t i = 0U; i < onmap_nation_count_ && i < kMaxMarketOnMapNations; ++i) {
+        if (total_coastal_ports_[i] > 0U && blockaded_port_counts_[i] > 0U) {
+            nation_blockade_pct_[i] = clamp_i32(
+                (static_cast<std::int32_t>(blockaded_port_counts_[i]) * 100) /
+                    static_cast<std::int32_t>(total_coastal_ports_[i]),
+                1, 100);
+        }
+        if (prev_pct[i] == 0 && nation_blockade_pct_[i] > 0) {
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "Flotas enemigas bloquean puertos de %s (%d%%).",
+                          actor_name_es(static_cast<std::uint16_t>(i)), nation_blockade_pct_[i]);
+            push_alert(now, ResourceId::Money, static_cast<std::uint16_t>(i), msg);
+        } else if (prev_pct[i] > 0 && nation_blockade_pct_[i] == 0) {
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "Bloqueo naval levantado en puertos de %s.",
+                          actor_name_es(static_cast<std::uint16_t>(i)));
+            push_alert(now, ResourceId::Money, static_cast<std::uint16_t>(i), msg);
+        }
+    }
+
+    invalidate_route_cache();
+    refresh_restriction_states(now);
+}
+
+bool WorldMarket::is_port_blockaded(std::uint16_t province_id, std::uint8_t* out_blockader) const noexcept {
+    for (const auto& bp : blockaded_ports_) {
+        if (bp.province_id == province_id) {
+            if (out_blockader != nullptr) *out_blockader = bp.blockader_nation;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::int32_t WorldMarket::nation_blockade_pct(std::uint16_t actor_id) const noexcept {
+    if (!physical_blockade_tracking_ || actor_id >= kMaxMarketOnMapNations) return 0;
+    return nation_blockade_pct_[actor_id];
+}
+
+bool WorldMarket::is_nation_physically_blockaded(std::uint16_t actor_id) const noexcept {
+    return nation_blockade_pct(actor_id) > 0;
 }
 
 bool WorldMarket::is_war_blocked(std::uint16_t a, std::uint16_t b) const noexcept {
@@ -1070,6 +1212,13 @@ bool WorldMarket::is_restricted(std::uint16_t a, std::uint16_t b) const noexcept
 
 bool WorldMarket::is_blockaded(std::uint16_t a, std::uint16_t b) const noexcept {
     if (a == b) return false;
+    if (physical_blockade_tracking_) {
+        if (a < onmap_nation_count_ && b < onmap_nation_count_) {
+            if (route_cache_dirty_) rebuild_route_cache();
+            if (cached_direct_border_[a][b]) return false;
+        }
+        return (nation_blockade_pct(a) > 0) || (nation_blockade_pct(b) > 0);
+    }
     if (a < onmap_nation_count_ && b < onmap_nation_count_) {
         if (blockade_onmap_[a][b] || blockade_onmap_[b][a]) return true;
         for (std::size_t c = 0; c < onmap_nation_count_; ++c) {
@@ -1278,7 +1427,11 @@ TradeEfficiencyBreakdown WorldMarket::compute_trade_efficiency_detail(
     }
 
     const bool restricted = is_restricted(actor_a, actor_b);
-    const bool blockaded = is_blockaded(actor_a, actor_b);
+    const std::int32_t phys_blk_pct = physical_blockade_tracking_
+        ? std::max(nation_blockade_pct(actor_a), nation_blockade_pct(actor_b))
+        : 0;
+    const bool blockaded = physical_blockade_tracking_ ? (phys_blk_pct >= 100) : is_blockaded(actor_a, actor_b);
+    const bool partial_blockade = physical_blockade_tracking_ && (phys_blk_pct > 0) && (phys_blk_pct < 100);
 
     // 1) Ambos en el mapa europeo (usando caché compacta de topología).
     if (actor_a < onmap_nation_count_ && actor_b < onmap_nation_count_) {
@@ -1297,6 +1450,10 @@ TradeEfficiencyBreakdown WorldMarket::compute_trade_efficiency_detail(
             out.route_kind = TradeRouteKind::Maritime;
             out.base_pct = 78;
             out.maritime_mod = clamp_i32((harbors_a + harbors_b) * 2, 0, 12);
+            if (partial_blockade) {
+                out.restriction = TradeRestrictionKind::MaritimeBlockade;
+                out.blockade_penalty = clamp_i32(10 + (phys_blk_pct * 52) / 100, 12, 62);
+            }
         } else if (world_ == nullptr || cached_transit_corridor_[actor_a][actor_b]) {
             out.route_kind = TradeRouteKind::LandTransit;
             out.base_pct = 74;
@@ -1310,7 +1467,7 @@ TradeEfficiencyBreakdown WorldMarket::compute_trade_efficiency_detail(
             out.route_kind = TradeRouteKind::Blocked;
             out.restriction = TradeRestrictionKind::MaritimeBlockade;
             out.blockade_penalty = 100;
-            copy_cstr(out.reason_es, sizeof(out.reason_es), "Ruta marítima bloqueada y sin paso terrestre");
+            copy_cstr(out.reason_es, sizeof(out.reason_es), "Ruta marítima bloqueada por flotas y sin paso terrestre");
             return out;
         } else {
             out.route_kind = TradeRouteKind::Blocked;
@@ -1341,10 +1498,16 @@ TradeEfficiencyBreakdown WorldMarket::compute_trade_efficiency_detail(
                 out.transit_penalty - out.restriction_penalty - out.blockade_penalty,
             15, 100);
         out.route_viable = true;
-        copy_cstr(out.reason_es, sizeof(out.reason_es),
-                  restricted ? "Restricción comercial reduce eficiencia"
-                             : (blockaded ? "Bloqueo marítimo desvía ruta por tierra"
-                                          : trade_route_kind_es(out.route_kind)));
+        if (partial_blockade && out.route_kind == TradeRouteKind::Maritime) {
+            char msg[96];
+            std::snprintf(msg, sizeof(msg), "Bloqueo naval parcial (%d%% de puertos)", phys_blk_pct);
+            copy_cstr(out.reason_es, sizeof(out.reason_es), msg);
+        } else {
+            copy_cstr(out.reason_es, sizeof(out.reason_es),
+                      restricted ? "Restricción comercial reduce eficiencia"
+                                 : (blockaded ? "Bloqueo marítimo desvía ruta por tierra"
+                                              : trade_route_kind_es(out.route_kind)));
+        }
         return out;
     }
 
@@ -1361,8 +1524,12 @@ TradeEfficiencyBreakdown WorldMarket::compute_trade_efficiency_detail(
         out.route_kind = TradeRouteKind::Blocked;
         out.restriction = TradeRestrictionKind::MaritimeBlockade;
         out.blockade_penalty = 100;
-        copy_cstr(out.reason_es, sizeof(out.reason_es), "Ruta oceánica cerrada por bloqueo marítimo");
+        copy_cstr(out.reason_es, sizeof(out.reason_es), "Ruta oceánica cerrada por bloqueo naval");
         return out;
+    }
+    if (partial_blockade) {
+        out.restriction = TradeRestrictionKind::MaritimeBlockade;
+        out.blockade_penalty = clamp_i32(10 + (phys_blk_pct * 55) / 100, 12, 65);
     }
 
     std::int32_t harbors = 2;
@@ -1408,11 +1575,17 @@ TradeEfficiencyBreakdown WorldMarket::compute_trade_efficiency_detail(
 
     out.total_pct = clamp_i32(
         out.base_pct + out.diplomatic_mod + out.maritime_mod + out.colonial_bonus -
-            out.transit_penalty - out.restriction_penalty,
+            out.transit_penalty - out.restriction_penalty - out.blockade_penalty,
         15, 100);
     out.route_viable = true;
-    copy_cstr(out.reason_es, sizeof(out.reason_es),
-              restricted ? "Restricción comercial activa" : trade_route_kind_es(out.route_kind));
+    if (partial_blockade) {
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "Bloqueo naval parcial (%d%% de puertos)", phys_blk_pct);
+        copy_cstr(out.reason_es, sizeof(out.reason_es), msg);
+    } else {
+        copy_cstr(out.reason_es, sizeof(out.reason_es),
+                  restricted ? "Restricción comercial activa" : trade_route_kind_es(out.route_kind));
+    }
     return out;
 }
 

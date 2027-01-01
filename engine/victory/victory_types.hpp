@@ -22,7 +22,7 @@ constexpr simulation::EventType kVictoryScoreTickEvent =
 constexpr simulation::EventType kCoalitionSyncEvent =
     static_cast<simulation::EventType>(static_cast<std::uint16_t>(simulation::EventType::CustomStart) + 61U);
 
-constexpr std::size_t kMaxVictoryNations = 32U;
+constexpr std::size_t kMaxVictoryNations = 64U;
 constexpr std::size_t kMaxCoalitionMembersLimit = 12U;
 constexpr std::size_t kMaxCampaignHistoryRecords = 32U;
 
