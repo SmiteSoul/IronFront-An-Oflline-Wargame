@@ -326,7 +326,8 @@ int main() {
             if (s.ai.diplomacy().is_at_war(x, y)) ++wars;
     std::printf("DIAG sim_time=%lld units_created=%llu units_destroyed=%llu battles=%llu "
                 "battles_finished=%llu moves=%llu occupations=%llu attack_moves=%llu "
-                "ai_decisions=%llu buildings_built=%llu wars_active=%llu\n",
+                "ai_decisions=%llu buildings_built=%llu wars_active=%llu "
+                "embarks=%llu disembarks=%llu amphibious_interrupted=%llu embarked_losses=%llu\n",
                 (long long)s.sim.current_time(),
                 (unsigned long long)md.total_units_created,
                 (unsigned long long)md.total_units_destroyed,
@@ -337,7 +338,11 @@ int main() {
                 (unsigned long long)md.attack_moves_engaged,
                 (unsigned long long)ad.decisions_recorded,
                 (unsigned long long)ad.buildings_built,
-                (unsigned long long)wars);
+                (unsigned long long)wars,
+                (unsigned long long)md.embark_completed,
+                (unsigned long long)md.disembark_completed,
+                (unsigned long long)md.amphibious_interrupted,
+                (unsigned long long)md.embarked_losses_from_sinking);
 
     // --- CHECKS ---
     int failures = 0;
