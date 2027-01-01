@@ -1,9 +1,10 @@
 #include "engine/geo/geo_binary.hpp"
 
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <new>
+
+#include "engine/platform/platform.hpp"
 
 namespace engine::geo {
 
@@ -162,7 +163,7 @@ core::Error load_geopack_from_memory(
         return core::Error::make(core::ErrorCode::ParseError, "Archivo geográfico demasiado pequeño o nulo");
     }
 
-    const auto t0 = std::chrono::steady_clock::now();
+    const std::uint64_t t0 = engine::platform::get_monotonic_time_ns();
     const bool is_v1 = (std::memcmp(bytes, kMagicV1, sizeof(kMagicV1)) == 0);
     const bool is_v2 = (std::memcmp(bytes, kMagicV2, sizeof(kMagicV2)) == 0);
     if (!is_v1 && !is_v2) {
@@ -426,9 +427,8 @@ core::Error load_geopack_from_memory(
             }
         }
 
-        const auto t1 = std::chrono::steady_clock::now();
-        pack.load_time_us = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+        const std::uint64_t t1 = engine::platform::get_monotonic_time_ns();
+        pack.load_time_us = (t1 - t0) / 1000ULL;
 
         out_pack = std::move(pack);
         return core::Error::ok();

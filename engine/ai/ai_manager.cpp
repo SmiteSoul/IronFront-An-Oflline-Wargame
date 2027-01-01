@@ -1,9 +1,9 @@
 #include "engine/ai/ai_manager.hpp"
 
 #include <algorithm>
-#include <chrono>
 
 #include "engine/persistence/binary_codec.hpp"
+#include "engine/platform/platform.hpp"
 
 namespace engine::ai {
 
@@ -181,7 +181,7 @@ void AIManager::on_simulation_event(
     const simulation::SimulationEvent& event,
     const simulation::SimulationTick& tick) {
     if (!initialized_ || world_ == nullptr || sim_ == nullptr) return;
-    const auto t0 = std::chrono::steady_clock::now();
+    const std::uint64_t t0 = engine::platform::get_monotonic_time_ns();
 
     if (event.type == kAIEspionageCompleteEvent) {
         intelligence_.handle_espionage_event(event, tick.world_time);
@@ -255,10 +255,9 @@ void AIManager::on_simulation_event(
                           kAISubsystemId, 1, static_cast<std::uint64_t>(nid), 0, "IA estratégica");
     }
 
-    const auto t1 = std::chrono::steady_clock::now();
+    const std::uint64_t t1 = engine::platform::get_monotonic_time_ns();
     diagnostics_.eval_ticks_total += 1ULL;
-    diagnostics_.last_eval_us = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+    diagnostics_.last_eval_us = (t1 - t0) / 1000ULL;
     diagnostics_.diplomatic_events = diplomacy_.event_count();
     if ((diagnostics_.eval_ticks_total & 63ULL) == 0ULL) {
         diagnostics_.ai_checksum = compute_checksum();
