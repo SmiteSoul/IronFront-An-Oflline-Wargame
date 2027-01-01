@@ -3572,11 +3572,8 @@ bool LogisticsAI::plan_sea_transit(
     DecisionEngine& decisions,
     std::int32_t& out_transit_planned) {
     if (ctx.world == nullptr || ctx.mil == nullptr || ctx.diplo == nullptr) return false;
+    (void)threats;
     if (out_transit_planned >= 1) return false;  // Un tránsito por evaluación.
-
-    const victory::Coalition* my_col =
-        (ctx.victory != nullptr && ctx.victory->is_initialized())
-            ? ctx.victory->nation_coalition(ctx.nation_id) : nullptr;
 
     // Clasifica una nación respecto a mí: true = neutral bloqueante (sin paso).
     auto is_neutral_blocker = [&](std::uint8_t nid) noexcept -> bool {
@@ -3595,9 +3592,9 @@ bool LogisticsAI::plan_sea_transit(
         return true;
     };
 
-    // La ruta terrestre desde `from_pid` hasta `target_pid` cruza algún neutral?
+    // La ruta terrestre segura más corta hasta `target_pid` cruza algún neutral?
     // Devuelve el primer bloqueador encontrado (o kNoNation).
-    auto first_blocker_on_route = [&](std::uint16_t from_pid, std::uint16_t target_pid) noexcept -> std::uint8_t {
+    auto first_blocker_on_route = [&](std::uint16_t target_pid) noexcept -> std::uint8_t {
         std::vector<std::uint16_t> route;
         if (!shortest_land_route_avoiding_enemies(
                 *ctx.world, ctx.nation_id, ctx.world->provinces[target_pid].nation_id,
@@ -3711,7 +3708,7 @@ bool LogisticsAI::plan_sea_transit(
         if (!ctx.world->provinces[staging].is_coastal) continue;
 
         // ¿La ruta terrestre está bloqueada por un neutral?
-        const std::uint8_t blocker = first_blocker_on_route(staging, target);
+        const std::uint8_t blocker = first_blocker_on_route(target);
         if (blocker == world::kNoNation) continue;
 
         // Ejército terrestre libre en el puerto de embarque.
@@ -3755,7 +3752,7 @@ bool LogisticsAI::plan_sea_transit(
             if (!at_war_with_target && pr.nation_id == ctx.nation_id) continue;
             // Debe quedar más allá del bloqueador: desde allí, el objetivo no
             // debe requerir cruzar el bloqueador.
-            if (first_blocker_on_route(static_cast<std::uint16_t>(pid), target) != world::kNoNation) {
+            if (first_blocker_on_route(static_cast<std::uint16_t>(pid)) != world::kNoNation) {
                 continue;
             }
             std::vector<std::uint32_t> r;
@@ -6384,6 +6381,8 @@ void DiplomaticAI::try_right_of_passage(
     DecisionEngine& decisions,
     std::int32_t& out_actions) {
     if (ctx.world == nullptr || ctx.diplo == nullptr || ctx.mil == nullptr) return;
+    (void)weights;
+    (void)threats;
     const std::size_t n_count = std::min(ctx.world->nations.size(), kMaxAINations);
     if (econ_plan.in_crisis) return;  // Sin capacidad de projectar fuerza.
 
@@ -6429,7 +6428,6 @@ void DiplomaticAI::try_right_of_passage(
     // Para cada frente, buscar la ruta terrestre segura más corta hacia el
     // enemigo y detectar el primer bloqueador neutral.
     std::uint8_t best_blocker = world::kNoNation;
-    std::uint16_t best_blocker_prov = world::kNoProvince;
     std::uint8_t best_enemy = world::kNoNation;
     std::size_t best_route_len = 0U;
     std::vector<std::uint16_t> best_route;
@@ -6461,7 +6459,6 @@ void DiplomaticAI::try_right_of_passage(
             const std::size_t route_len = route.size();
             if (best_blocker == world::kNoNation || route_len < best_route_len) {
                 best_blocker = nid;
-                best_blocker_prov = pid;
                 best_enemy = enemy;
                 best_route_len = route_len;
                 best_route = route;
