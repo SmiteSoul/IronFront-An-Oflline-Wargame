@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -397,6 +398,28 @@ int main() {
     std::printf("DIP_MAX max_alliances=%zu max_nonagression=%zu max_right_of_passage=%zu\n",
                 d_max_alliances, d_max_nonagression, d_max_rop);
 
+    // --- Decisiones de la IA: derecho de paso y tránsito por mar ---------
+    // Cada nación tiene su propio log de decisiones (ring buffer): recorrer
+    // las entradas vivas de todas las naciones con IA.
+    std::size_t ai_rop_proposals = 0;
+    std::size_t ai_sea_transits = 0;
+    for (std::size_t ni = 0U; ni < nation_count; ++ni) {
+        const ai::NationAI* na = s.ai.nation_ai(static_cast<std::uint8_t>(ni));
+        if (na == nullptr) continue;
+        const auto& dlog = na->decisions.raw_log();
+        const std::size_t dcap = dlog.size();
+        const std::size_t dhead = na->decisions.raw_head();
+        const std::size_t dcount = na->decisions.count();
+        for (std::size_t i = 0U; i < dcount; ++i) {
+            const std::size_t idx = (dhead + i) % dcap;
+            const ai::AIDecisionRecord& rec = dlog[idx];
+            if (std::strcmp(rec.category, "Derecho de paso") == 0) ++ai_rop_proposals;
+            if (std::strcmp(rec.category, "Tránsito por mar") == 0) ++ai_sea_transits;
+        }
+    }
+    std::printf("AI_TOOLS rop_propuestas=%zu transitos_mar=%zu\n",
+                ai_rop_proposals, ai_sea_transits);
+
     // --- CHECKS ---
     int failures = 0;
     auto check = [&](bool ok, const char* what) {
@@ -411,6 +434,7 @@ int main() {
     check(s.sim.current_time() >= static_cast<simulation::WorldTime>(kTotalDays) *
                  simulation::kSecondsPerDay || total_conquest_day != 0,
           "reloj_avanzó_o_conquista_total");
+    check(ai_rop_proposals > 0 || d_max_rop > 0, "ia_usa_derecho_de_paso");
 
     std::printf("INFO conquista_total=%s estancamiento=%s islas_britanicas=%s\n",
                 total_conquest_day != 0 ? "SI" : "NO",
