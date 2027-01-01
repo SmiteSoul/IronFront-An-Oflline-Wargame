@@ -183,6 +183,16 @@ int main() {
     std::size_t uk_war_samples = 0;      // Muestras en que el UK tiene ≥1 guerra activa.
     std::size_t uk_max_wars = 0;         // Máximo de guerras activas del UK.
 
+    // --- Telemetría diplomática: pactos en vigor por muestra ---
+    std::size_t d_alliances = 0, d_nonagression = 0, d_rop = 0, d_ceasefire = 0, d_wars = 0;
+    // Historial de propuestas: aceptadas/rechazadas/expiradas por tipo.
+    std::size_t h_accepted[7] = {};
+    std::size_t h_rejected[7] = {};
+    std::size_t h_expired[7] = {};
+    std::size_t h_completed[7] = {};
+    std::size_t h_breached[7] = {};
+    std::size_t d_max_alliances = 0, d_max_nonagression = 0, d_max_rop = 0;
+
     const auto t0 = std::chrono::steady_clock::now();
     int next_sample = kSampleEveryDays;
     for (int day = 1; day <= kTotalDays; ++day) {
@@ -273,6 +283,29 @@ int main() {
                         alive, (uk != world::kNoNation && prov_count[uk] > 0) ? "viva" : "caida",
                         (std::size_t)std::count_if(prov_count.begin(), prov_count.end(),
                                                    [](std::int64_t v) { return v <= 0; }));
+
+            // Conteo de pactos diplomáticos vigentes (pares a<b).
+            d_alliances = d_nonagression = d_rop = d_ceasefire = d_wars = 0;
+            for (std::uint8_t a = 0; a < nation_count; ++a) {
+                for (std::uint8_t b = static_cast<std::uint8_t>(a + 1); b < nation_count; ++b) {
+                    const ai::DiplomaticState st =
+                        s.ai.diplomacy().relation(a, b).state;
+                    switch (st) {
+                        case ai::DiplomaticState::Alliance:      ++d_alliances; break;
+                        case ai::DiplomaticState::NonAggression: ++d_nonagression; break;
+                        case ai::DiplomaticState::RightOfPassage: ++d_rop; break;
+                        case ai::DiplomaticState::Ceasefire:     ++d_ceasefire; break;
+                        case ai::DiplomaticState::War:           ++d_wars; break;
+                        default: break;
+                    }
+                }
+            }
+            d_max_alliances = std::max(d_max_alliances, d_alliances);
+            d_max_nonagression = std::max(d_max_nonagression, d_nonagression);
+            d_max_rop = std::max(d_max_rop, d_rop);
+            std::printf("DIP day=%-3d alliances=%zu nonagression=%zu right_of_passage=%zu "
+                        "ceasefire=%zu wars=%zu\n",
+                        day, d_alliances, d_nonagression, d_rop, d_ceasefire, d_wars);
         }
 
         // Parada anticipada si ya hay una sola nación viva.
@@ -330,6 +363,39 @@ int main() {
                     (long long)r.power_index, (long long)r.province_count,
                     (long long)r.territory_share_pct);
     }
+
+    // --- Historial de acuerdos diplomáticos (propuestas formalizadas) ---
+    const char* kKindNames[7] = {
+        "Peace", "Ceasefire", "NonAggression", "RightOfPassage",
+        "Alliance", "BilateralOffer", "CallToArms"
+    };
+    const std::size_t hist_count = s.ai.diplomacy().agreement_history_count();
+    std::printf("DIP_HISTORY total=%zu\n", hist_count);
+    for (std::size_t hi = 0U; hi < hist_count; ++hi) {
+        const auto* rec = s.ai.diplomacy().recent_agreement(hi);
+        if (rec == nullptr) break;
+        const std::size_t ki = static_cast<std::size_t>(rec->kind);
+        if (ki >= 7U) continue;
+        switch (rec->outcome) {
+            case ai::AgreementOutcome::Accepted:         ++h_accepted[ki]; break;
+            case ai::AgreementOutcome::Rejected:         ++h_rejected[ki]; break;
+            case ai::AgreementOutcome::Expired:          ++h_expired[ki]; break;
+            case ai::AgreementOutcome::Completed:        ++h_completed[ki]; break;
+            case ai::AgreementOutcome::Breached:         ++h_breached[ki]; break;
+            default: break;
+        }
+    }
+    for (std::size_t ki = 0U; ki < 7U; ++ki) {
+        if (h_accepted[ki] > 0 || h_rejected[ki] > 0 || h_expired[ki] > 0 ||
+            h_completed[ki] > 0 || h_breached[ki] > 0) {
+            std::printf("DIP_PROP %-14s aceptadas=%zu rechazadas=%zu expiradas=%zu "
+                        "cumplidas=%zu violadas=%zu\n",
+                        kKindNames[ki], h_accepted[ki], h_rejected[ki],
+                        h_expired[ki], h_completed[ki], h_breached[ki]);
+        }
+    }
+    std::printf("DIP_MAX max_alliances=%zu max_nonagression=%zu max_right_of_passage=%zu\n",
+                d_max_alliances, d_max_nonagression, d_max_rop);
 
     // --- CHECKS ---
     int failures = 0;
