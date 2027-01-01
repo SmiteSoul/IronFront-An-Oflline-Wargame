@@ -118,6 +118,10 @@ documentar el porqué en el commit (como se hizo con `victory.coalitions_and_vic
 
 ### 4.3 Windows con zig (cuando no hay mingw)
 
+> **Documento de referencia completo** (root cause, dead ends, fix, verificación,
+> UCRT): [`docs/win7-zig-libcxx-fix.md`](win7-zig-libcxx-fix.md). Si un exe Win7
+> falla con `GetSystemTimePreciseAsFileTime`, leer ese doc primero.
+
 ```bash
 # zig 0.17.0 (la 0.17.1 tambien importa GetSystemTimePreciseAsFileTime; la fix
 # esta en patchear la libc++ bundled, ver abajo). Se instala en un dir del repo
@@ -235,6 +239,7 @@ node --max-old-space-size=3072 scripts/build-wasm-realm.mjs
 | zig: `unknown target CPU 'generic'` | `-mtune=generic` del CMake | wrapper: `-mtune=i686` |
 | zig: `unsupported linker arg: --undefined` | interfaz de SDL2main | quitar el flag en argv y en `@rsp` |
 | zig: error con `$<1:` en un `@rsp` | genex de CMake en `linkLibs.rsp` | quitar `$<1:...>` en el wrapper |
+| exe Win7: "entry point GetSystemTimePreciseAsFileTime ... KERNEL32.dll" | libc++ bundled de zig referencia la función Win8+ (zig predefine `_WIN32_WINNT=0x0A00` al compilarla); los `-D_WIN32_WINNT` del proyecto no afectan esa compilación | patchear la libc++ de zig con `scripts/patch_zig_libcxx_win7.sh` (ver [`docs/win7-zig-libcxx-fix.md`](win7-zig-libcxx-fix.md)); verificar con `scripts/check_pe.py` |
 | Un test voltea tras cambiar un radio/constante | fixtures con distancias/tiempos atados al valor anterior | ajustar el fixture; si la batalla puede resolverse antes de la aserción, sondear el invariante durante el avance en vez de un instante final |
 
 ### 4.6 Checklist tras un refresh del sandbox
@@ -242,7 +247,10 @@ node --max-old-space-size=3072 scripts/build-wasm-realm.mjs
 1. `pip install --user --break-system-packages cmake` (y añadir `~/.local/bin` al PATH).
 2. Tests nativos: reconfigurar `build/native` y compilar `engine_tests`.
 3. WASM: `bash scripts/setup-toolchain.sh`, luego `node --max-old-space-size=3072 scripts/build-wasm-realm.mjs`.
-4. Windows (si aplica): `pip install ziglang`, clonar SDL2, preparar wrappers/toolchains (§4.3).
+4. Windows (si aplica): `pip install --target build/zig-0.17.0 ziglang==0.17.0`,
+   `scripts/patch_zig_libcxx_win7.sh build/zig-0.17.0/ziglang` (**obligatorio**,
+   ver §4.3 y `docs/win7-zig-libcxx-fix.md`), clonar SDL2, preparar
+   wrappers/toolchains.
 5. No commitear toolchains ni artefactos voluminosos en `dist/`; solo lo ya trackeado
    (`public/iron_front.*`) y los scripts de setup.
 
