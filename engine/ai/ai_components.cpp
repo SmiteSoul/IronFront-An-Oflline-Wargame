@@ -5391,6 +5391,7 @@ void MilitaryAI::execute(
                        : nullptr;
     const std::uint8_t col_target = (my_col != nullptr) ? my_col->coordinated_target_nation : world::kNoNation;
     const std::int32_t total_land_units = count_nation_land_units(ctx);
+    const std::uint32_t main_lm = compute_main_landmass_id(*ctx.world);
 
     auto count_friendly_armies_in = [&](std::uint16_t pid) noexcept -> int {
         int cnt = 0;
@@ -5853,6 +5854,80 @@ void MilitaryAI::execute(
             1, static_cast<std::int32_t>(ctx.now / simulation::kSecondsPerDay) + 1);
         const std::int32_t fog_default_def = std::clamp(5 + mil_day / 3, 6, 12);
 
+        // Búsqueda de objetivos isleños para ejércitos costeros sin objetivo
+        // terrestre contiguo. La orden de movimiento a la isla activa el
+        // auto-embarque (plan_auto_sea_crossing) en el sistema militar: el
+        // ejército navega y desembarca en la isla sin necesidad de flotas de
+        // transporte pre-construidas. Rompe el ciclo de dependencia: sin
+        // transports previos, la IA nunca atacaba islas.
+        auto find_island_target = [&](const military::Army* a) noexcept -> AtkCandidate {
+            AtkCandidate best;
+            best.army_id = military::kInvalidMilitaryId;
+            if (a == nullptr || a->location_province >= ctx.world->provinces.size()) return best;
+            const world::Province& cur_p = ctx.world->provinces[a->location_province];
+            if (!cur_p.is_coastal) return best;
+            const auto& my_ports = ctx.mil->naval_graph().ports_for_province(cur_p.id);
+            if (my_ports.empty()) return best;
+            std::uint32_t my_comp = 0U;
+            for (std::uint32_t pn : my_ports) {
+                if (const auto* nd = ctx.mil->naval_graph().node(pn)) { my_comp = nd->water_component; break; }
+            }
+            const std::int32_t my_atk = army_power(*ctx.mil, *a, true);
+            const std::int32_t my_qty = a->total_quantity();
+            for (const world::Province& p : ctx.world->provinces) {
+                if (!p.is_coastal || p.nation_id == ctx.nation_id || p.nation_id >= kMaxAINations) continue;
+                if (!ctx.diplo->is_at_war(ctx.nation_id, p.nation_id)) continue;
+                if (!is_real_island_province(*ctx.world, main_lm, p.id)) continue;
+                const auto& ports = ctx.mil->naval_graph().ports_for_province(p.id);
+                if (ports.empty()) continue;
+                bool comp_ok = (my_comp == 0U);
+                if (!comp_ok) {
+                    for (std::uint32_t pn : ports) {
+                        if (const auto* nd = ctx.mil->naval_graph().node(pn)) {
+                            if (nd->water_component == my_comp) { comp_ok = true; break; }
+                        }
+                    }
+                }
+                if (!comp_ok) continue;
+                const std::int32_t fort_lvl = (ctx.pm != nullptr)
+                    ? static_cast<std::int32_t>(ctx.pm->building_level(p.id, province::BuildingType::Fortress))
+                    : 0;
+                const bool intel_known = (view != nullptr &&
+                                         view->provinces[p.id].level != KnowledgeLevel::Unknown &&
+                                         view->provinces[p.id].confidence_pct >= 50 &&
+                                         fort_lvl < 2);
+                const std::int32_t est_def = intel_known
+                    ? view->provinces[p.id].estimated_strength
+                    : std::max(view != nullptr ? view->provinces[p.id].estimated_strength : 0,
+                               fog_default_def + (fort_lvl >= 2 ? 6 : 0));
+                const bool is_holdout = (p.nation_id < kMaxAINations && enemy_prov_counts[p.nation_id] <= 3);
+                const std::int32_t ratio = (my_atk * 100) / std::max(1, est_def);
+                const bool weak_target = (intel_known && est_def <= 6 && my_qty >= 2 && fort_lvl <= 1);
+                const bool can_finish_holdout = is_holdout && est_def <= 12 && fort_lvl <= 1;
+                if (!(ratio >= min_atk_ratio || weak_target || can_finish_holdout)) continue;
+                std::int32_t score = ratio + (weights.expansion - 100) / 2;
+                if (p.nation_id == primary_front_enemy) score += 35;
+                if (p.nation_id == col_target) score += 45;
+                if (my_col != nullptr && my_col->coordinated_target_province == p.id) score += 35;
+                if (is_holdout) score += 42;
+                if (ctx.capital_province(p.nation_id) == p.id) score += 30;
+                // Penalidad por travesía marítima: priorizar islas cercanas.
+                const float dx = p.center_x - cur_p.center_x;
+                const float dy = p.center_y - cur_p.center_y;
+                score -= static_cast<std::int32_t>(std::sqrt(dx * dx + dy * dy) / 8.0f);
+                if (score > best.score) {
+                    best.army_id = a->id;
+                    best.from_prov = cur_p.id;
+                    best.to_prov = p.id;
+                    best.enemy = p.nation_id;
+                    best.score = score;
+                    best.est_def = est_def;
+                    best.fort_lvl = fort_lvl;
+                }
+            }
+            return best;
+        };
+
         for (std::uint32_t aid : idle_land_ids) {
             if (std::find(used_army_ids.begin(), used_army_ids.end(), aid) != used_army_ids.end()) continue;
             const military::Army* a = ctx.mil->find_army(aid);
@@ -5955,6 +6030,11 @@ void MilitaryAI::execute(
                         best_for_army = link;
                     }
                 }
+            }
+            // Sin objetivo terrestre contiguo: tentar una isla enemiga
+            // alcanzable por mar (activa el auto-embarque al emitir la orden).
+            if (best_for_army.army_id == military::kInvalidMilitaryId) {
+                best_for_army = find_island_target(a);
             }
             if (best_for_army.army_id != military::kInvalidMilitaryId) {
                 candidates.push_back(best_for_army);

@@ -1541,4 +1541,114 @@ void test_ai_random_personalities(TestContext& ctx) {
     }
 }
 
+void test_ai_island_invasion_without_transports(TestContext& ctx) {
+    // Un ejército terrestre en una costa sin objetivo terrestre contiguo debe
+    // atacar una isla enemiga alcanzable por mar, emitiendo una orden de
+    // movimiento que activa el auto-embarque (sin flotas de transporte previas).
+    // Rompe el ciclo de dependencia: antes, la IA nunca atacaba islas porque
+    // no construía transports y los transports solo se generaban al mover
+    // tropas a islas (que la IA nunca ordenaba).
+    const std::uint64_t seeds[] = {8443ULL, 1234ULL, 7ULL, 42ULL, 99ULL, 2024ULL};
+    bool scenario_found = false;
+
+    for (std::uint64_t seed : seeds) {
+        HeadlessAISandbox sb;
+        if (!sb.init(seed, false, 0xFFU)) continue;
+
+        // Landmass principal (la isla tiene landmass_id distinto).
+        std::uint64_t main_area = 0ULL;
+        std::uint32_t main_lm = 0U;
+        for (const auto& pr : sb.world.provinces) {
+            if (pr.landmass_id == 0U) continue;
+            const std::uint64_t w = (pr.area_pixels > 0U) ? static_cast<std::uint64_t>(pr.area_pixels) : 1ULL;
+            if (w > main_area) { main_area = w; main_lm = pr.landmass_id; }
+        }
+
+        std::uint16_t src = world::kNoProvince;
+        std::uint16_t dst = world::kNoProvince;
+        std::uint8_t dst_nation = world::kNoNation;
+
+        // src: provincia costera propia con puerto y sin vecinos terrestres en guerra.
+        for (const auto& p : sb.world.provinces) {
+            if (!p.is_coastal || p.nation_id != 0U) continue;
+            if (sb.mil.naval_graph().primary_port_for_province(p.id) == military::kInvalidNavalNode) continue;
+            bool has_land_enemy = false;
+            for (const auto& nb : p.neighbors) {
+                if (nb.province_id >= sb.world.provinces.size()) continue;
+                const auto& np = sb.world.provinces[nb.province_id];
+                if (np.nation_id == 0U || np.nation_id >= ai::kMaxAINations) continue;
+                has_land_enemy = true;
+                break;
+            }
+            if (has_land_enemy) continue;
+            src = p.id;
+            break;
+        }
+        if (src == world::kNoProvince) continue;
+
+        // dst: isla real enemiga, costera, con puerto, misma cuenca de agua y ruta naval.
+        const auto& src_ports = sb.mil.naval_graph().ports_for_province(src);
+        if (src_ports.empty()) continue;
+        std::uint32_t src_comp = 0U;
+        for (std::uint32_t pn : src_ports) {
+            if (const auto* nd = sb.mil.naval_graph().node(pn)) { src_comp = nd->water_component; break; }
+        }
+
+        std::uint32_t probe_fleet = 0;
+        if (!sb.mil.spawn_units_direct(0, src, military::UnitType::Transport, 1, &probe_fleet).is_ok()) continue;
+
+        for (const auto& p : sb.world.provinces) {
+            if (!p.is_coastal || p.nation_id == 0U || p.nation_id >= ai::kMaxAINations) continue;
+            if (p.landmass_id == 0U || p.landmass_id == main_lm) continue; // no es isla real
+            const auto& ports = sb.mil.naval_graph().ports_for_province(p.id);
+            if (ports.empty()) continue;
+            bool comp_ok = (src_comp == 0U);
+            if (!comp_ok) {
+                for (std::uint32_t pn : ports) {
+                    if (const auto* nd = sb.mil.naval_graph().node(pn)) {
+                        if (nd->water_component == src_comp) { comp_ok = true; break; }
+                    }
+                }
+            }
+            if (!comp_ok) continue;
+            std::vector<std::uint32_t> nroute;
+            float dist = 0.0f;
+            std::int64_t secs = 0;
+            if (!sb.mil.find_naval_route_to_province(probe_fleet, p.id, nroute, dist, secs).is_ok() ||
+                nroute.empty()) {
+                continue;
+            }
+            dst = p.id;
+            dst_nation = p.nation_id;
+            break;
+        }
+        if (dst == world::kNoProvince) continue;
+
+        scenario_found = true;
+        // Eliminar el probe de transporte: la invasión debe surgir del ejército
+        // terrestre (auto-embarque), no de la rama anfibia con transports.
+        sb.mil.destroy_army(probe_fleet);
+        // Declarar guerra a la nación isleña y spawnar un ejército grande en src.
+        sb.ai.diplomacy().set_relation_direct(0, dst_nation, ai::DiplomaticState::War, -80, 10);
+        std::uint32_t army_id = 0;
+        CHECK(ctx, sb.mil.spawn_units_direct(0, src, military::UnitType::Infantry, 40, &army_id).is_ok());
+        sb.ai.run_military_eval_now(0);
+
+        // Verificar que algún ejército propio recibió orden de movimiento a la isla
+        // (auto-embarque: destination == isla o auto_embark hacia la isla).
+        bool targeted = false;
+        for (const auto& ar : sb.mil.armies()) {
+            if (!ar.is_alive() || ar.owner_nation != 0U) continue;
+            if (ar.destination_province == dst) { targeted = true; break; }
+            if (ar.auto_embark_pending &&
+                (ar.auto_embark_dest_province == dst || ar.auto_embark_final_province == dst)) {
+                targeted = true; break;
+            }
+        }
+        CHECK(ctx, targeted);
+        break; // escenario válido encontrado
+    }
+    CHECK(ctx, scenario_found);
+}
+
 } // namespace engine::tests
