@@ -1651,4 +1651,132 @@ void test_ai_island_invasion_without_transports(TestContext& ctx) {
     CHECK(ctx, scenario_found);
 }
 
+void test_ai_island_invasion_full_simulation(TestContext& ctx) {
+    // Simulación de integración del rediseño de transportes potenciales.
+    // Verifica el pipeline COMPLETO end-to-end (no solo la emisión de la
+    // orden): ejército terrestre -> puerto -> convoy automático creado ->
+    // tropas embarcadas -> navegación -> desembarco (o captura de la isla).
+    // Sin flotas de transporte pre-construidas: todo surge del auto-embarque
+    // del motor a partir del soldado terrestre (transporte potencial).
+    const std::uint64_t seeds[] = {8443ULL, 1234ULL, 7ULL, 42ULL, 99ULL, 2024ULL, 31337ULL};
+    bool scenario_found = false;
+
+    for (std::uint64_t seed : seeds) {
+        HeadlessAISandbox sb;
+        if (!sb.init(seed, false, 0xFFU)) continue;
+
+        std::uint64_t main_area = 0ULL;
+        std::uint32_t main_lm = 0U;
+        for (const auto& pr : sb.world.provinces) {
+            if (pr.landmass_id == 0U) continue;
+            const std::uint64_t w = (pr.area_pixels > 0U) ? static_cast<std::uint64_t>(pr.area_pixels) : 1ULL;
+            if (w > main_area) { main_area = w; main_lm = pr.landmass_id; }
+        }
+
+        std::uint16_t src = world::kNoProvince;
+        std::uint16_t dst = world::kNoProvince;
+        std::uint8_t dst_nation = world::kNoNation;
+
+        for (const auto& p : sb.world.provinces) {
+            if (!p.is_coastal || p.nation_id != 0U) continue;
+            if (sb.mil.naval_graph().primary_port_for_province(p.id) == military::kInvalidNavalNode) continue;
+            bool has_land_enemy = false;
+            for (const auto& nb : p.neighbors) {
+                if (nb.province_id >= sb.world.provinces.size()) continue;
+                const auto& np = sb.world.provinces[nb.province_id];
+                if (np.nation_id == 0U || np.nation_id >= ai::kMaxAINations) continue;
+                has_land_enemy = true;
+                break;
+            }
+            if (has_land_enemy) continue;
+            src = p.id;
+            break;
+        }
+        if (src == world::kNoProvince) continue;
+
+        const auto& src_ports = sb.mil.naval_graph().ports_for_province(src);
+        if (src_ports.empty()) continue;
+        std::uint32_t src_comp = 0U;
+        for (std::uint32_t pn : src_ports) {
+            if (const auto* nd = sb.mil.naval_graph().node(pn)) { src_comp = nd->water_component; break; }
+        }
+
+        std::uint32_t probe_fleet = 0;
+        if (!sb.mil.spawn_units_direct(0, src, military::UnitType::Transport, 1, &probe_fleet).is_ok()) continue;
+        for (const auto& p : sb.world.provinces) {
+            if (!p.is_coastal || p.nation_id == 0U || p.nation_id >= ai::kMaxAINations) continue;
+            if (p.landmass_id == 0U || p.landmass_id == main_lm) continue;
+            const auto& ports = sb.mil.naval_graph().ports_for_province(p.id);
+            if (ports.empty()) continue;
+            bool comp_ok = (src_comp == 0U);
+            if (!comp_ok) {
+                for (std::uint32_t pn : ports) {
+                    if (const auto* nd = sb.mil.naval_graph().node(pn)) {
+                        if (nd->water_component == src_comp) { comp_ok = true; break; }
+                    }
+                }
+            }
+            if (!comp_ok) continue;
+            std::vector<std::uint32_t> nroute;
+            float dist = 0.0f;
+            std::int64_t secs = 0;
+            if (!sb.mil.find_naval_route_to_province(probe_fleet, p.id, nroute, dist, secs).is_ok() ||
+                nroute.empty()) {
+                continue;
+            }
+            dst = p.id;
+            dst_nation = p.nation_id;
+            break;
+        }
+        if (dst == world::kNoProvince) continue;
+
+        scenario_found = true;
+        sb.mil.destroy_army(probe_fleet);
+        // Declarar guerra y spawnar una defensa isleña débil + un ejército
+        // invasión grande en la costa propia.
+        sb.ai.diplomacy().set_relation_direct(0, dst_nation, ai::DiplomaticState::War, -80, 10);
+        std::uint32_t def_id = 0;
+        sb.mil.spawn_units_direct(dst_nation, dst, military::UnitType::Infantry, 1, &def_id);
+        std::uint32_t army_id = 0;
+        CHECK(ctx, sb.mil.spawn_units_direct(0, src, military::UnitType::Infantry, 40, &army_id).is_ok());
+        sb.ai.run_military_eval_now(0);
+
+        // Avanzar la simulación en pasos y capturar el estado del pipeline.
+        bool convoy_creado = false;   // se creó un convoy automático (is_auto_transport)
+        bool embarcado = false;       // tropas cargadas en el convoy
+        bool desembarcado = false;   // ejército propio aparece en la isla
+        bool capturada = false;       // la provincia isleña cayó (nation_id == 0)
+        for (int d = 0; d < 20; ++d) {
+            sb.sim.advance_by_seconds(simulation::kSecondsPerDay);
+            // El ejército terrestre puede estar embarcado o navegando; revisar
+            // todos los ejércitos (terrestres y navales) cada tick.
+            for (const auto& ar : sb.mil.armies()) {
+                if (!ar.is_alive()) continue;
+                if (ar.owner_nation != 0U) continue;
+                if (ar.domain == military::UnitDomain::Naval && ar.is_auto_transport) {
+                    convoy_creado = true;
+                    if (ar.is_carrying_troops() || !ar.embarked_forces.empty()) {
+                        embarcado = true;
+                    }
+                }
+                if (ar.domain == military::UnitDomain::Land &&
+                    ar.location_province == dst && ar.is_alive()) {
+                    desembarcado = true;
+                }
+            }
+            if (sb.world.provinces[dst].nation_id == 0U) capturada = true;
+            if (capturada && desembarcado) break;
+        }
+
+        // El pipeline del rediseño exige: convoy automático creado y tropas
+        // embarcadas (el transporte potencial se materializa). El desembarco
+        // o la captura de la isla culmina la invasión.
+        CHECK(ctx, convoy_creado);
+        CHECK(ctx, embarcado);
+        CHECK(ctx, desembarcado || capturada);
+        break; // escenario válido encontrado
+    }
+    CHECK(ctx, scenario_found);
+}
+
 } // namespace engine::tests
