@@ -5894,13 +5894,17 @@ void MilitaryAI::execute(
                 const std::int32_t ratio = (my_atk * 100) / std::max(1, est_def);
                 const bool weak_target = (intel_known && est_def <= 6 && my_qty >= 2 && fort_lvl <= 1);
                 const bool overwhelming_pocket = (is_pocket && my_qty >= 4 && ratio >= 80);
+                // Rematar un país (holdout: nación con <=3 provincias) es prioridad estratégica:
+                // justifica atacar con tropas de moral baja que no alcanzan el ratio mínimo normal.
+                // Sin esto, la IA nunca lanza la ofensiva con tropas débiles y el país nunca cae.
+                const bool can_finish_holdout = is_holdout && est_def <= 12 && fort_lvl <= 1;
                 // Evitar cargas ciegas / goteo contra fortalezas Nv2+ ocultas sin artillería o masa suficiente,
                 // salvo al cerrar bolsas pequeñas o con dominio claro del mapa.
-                if (!overwhelming_pocket && !dominant_bloc && est_def >= 8 && my_qty < 5 && !has_siege && ratio < 170) continue;
+                if (!overwhelming_pocket && !can_finish_holdout && !dominant_bloc && est_def >= 8 && my_qty < 5 && !has_siege && ratio < 170) continue;
                 if (!overwhelming_pocket && !is_holdout && fort_lvl >= 2 && !has_siege &&
                     (!intel_known || est_def > 3) && my_qty < 10 && ratio < 155) continue;
 
-                if (ratio >= effective_min_ratio || weak_target || overwhelming_pocket) {
+                if (ratio >= effective_min_ratio || weak_target || overwhelming_pocket || can_finish_holdout) {
                     std::int32_t score = ratio + (weights.expansion - 100) / 2;
                     if (np.nation_id == primary_front_enemy) score += 35;
                     if (np.nation_id == col_target) score += 45;
