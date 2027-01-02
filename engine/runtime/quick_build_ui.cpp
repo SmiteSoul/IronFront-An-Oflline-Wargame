@@ -169,7 +169,6 @@ inline std::vector<military::UnitType> units_for_tab(QuickBuildTab tab) noexcept
         };
     } else if (tab == QuickBuildTab::Naval) {
         out = {
-            military::UnitType::Transport,
             military::UnitType::Submarine,
             military::UnitType::Cruiser,
             military::UnitType::Battleship

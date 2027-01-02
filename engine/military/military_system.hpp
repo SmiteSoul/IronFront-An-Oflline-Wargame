@@ -443,6 +443,19 @@ public:
         std::int64_t& out_total_seconds,
         float& out_distance_px) const noexcept;
 
+    /// Planifica un cruce automático por mar (tierra -> embarque -> ruta naval -> desembarco -> tierra)
+    /// para ejércitos terrestres sin flota previa de transporte.
+    bool plan_auto_sea_crossing(
+        const Army& army,
+        std::uint16_t dest_pid,
+        std::uint16_t& out_embark_pid,
+        std::uint32_t& out_embark_node,
+        std::uint32_t& out_land_node,
+        std::uint16_t& out_disembark_pid,
+        std::uint16_t& out_final_land_pid,
+        std::vector<std::uint16_t>& out_land_route,
+        std::int64_t& out_total_sec) const noexcept;
+
     /// Cancela o interrumpe de forma segura un embarque o desembarco activo sin perder tropas.
     bool cancel_amphibious_operation(std::uint32_t army_id) noexcept;
 
@@ -794,16 +807,6 @@ private:
         std::uint32_t to_naval_node,
         std::uint16_t disembark_pid,
         std::uint16_t final_land_pid) noexcept;
-    bool plan_auto_sea_crossing(
-        const Army& army,
-        std::uint16_t dest_pid,
-        std::uint16_t& out_embark_pid,
-        std::uint32_t& out_embark_node,
-        std::uint32_t& out_land_node,
-        std::uint16_t& out_disembark_pid,
-        std::uint16_t& out_final_land_pid,
-        std::vector<std::uint16_t>& out_land_route,
-        std::int64_t& out_total_sec) const noexcept;
     bool plan_auto_embark_to_water(
         const Army& army,
         std::uint32_t goal_naval_node,
