@@ -1506,13 +1506,6 @@ bool ProvinceManager::can_recruit_unit_in_province(
         return false;
     }
 
-    if (type == military::UnitType::Transport) {
-        if (out_reason_es != nullptr) {
-            *out_reason_es = "Automático al cruzar mar (no reclutable).";
-        }
-        return false;
-    }
-
     if (config_.enforce_unit_chronology_and_buildings) {
         const UnitTechRequirement& req = unit_tech_requirement(type);
         const std::int32_t current_day = static_cast<std::int32_t>(
@@ -1569,6 +1562,11 @@ bool ProvinceManager::can_recruit_unit_in_province(
             (static_cast<std::int64_t>(std::max<std::int32_t>(1, speed_pct)) *
              static_cast<std::int64_t>(std::max<std::int32_t>(20, m_speed)));
         out_effective_time_seconds = std::max<std::int64_t>(60, scaled);
+    } else if (type == military::UnitType::Transport) {
+        const std::int32_t m = clamp_i32(provinces_[province_id].morale, 0, 100);
+        const std::int32_t m_speed = (m <= 80) ? (20 + m) : (100 + (m - 80) / 2);
+        out_effective_time_seconds = std::max<std::int64_t>(
+            60, (base_time_seconds * 100LL) / static_cast<std::int64_t>(std::max<std::int32_t>(20, m_speed)));
     } else {
         const std::uint8_t fac = std::max<std::uint8_t>(1U, building_level(province_id, BuildingType::Factory));
         std::int64_t ref_fac = 1LL;
