@@ -4,6 +4,7 @@
 
 #include "engine/persistence/binary_codec.hpp"
 #include "engine/platform/platform.hpp"
+#include "engine/world/rng_noise.hpp"
 
 namespace engine::ai {
 
@@ -41,6 +42,7 @@ core::Error AIManager::initialize(
     econ_ = &econ;
     mil_ = &mil;
     config_ = config;
+    player_nation_id_ = player_nation_id;
 
     doctrine_.load_builtin_doctrine();
     diplomacy_.initialize(world, sim, config_);
@@ -132,6 +134,30 @@ void AIManager::assign_default_personalities() noexcept {
             }
         }
         nations_[i].personality.set_profile(prof);
+    }
+}
+
+void AIManager::assign_random_personalities() noexcept {
+    if (nations_.empty()) return;
+
+    // RNG determinista (SplitMix64) basado en la semilla del world: el resultado
+    // es reproducible para la misma partida y distinto entre partidas nuevas.
+    engine::world::DeterministicRng rng(world_ != nullptr ? world_->params.seed : 1001ULL);
+
+    for (std::size_t i = 0; i < nations_.size(); ++i) {
+        NationAI& nation_ai = nations_[i];
+        const std::uint8_t nation_id = static_cast<std::uint8_t>(i);
+        // El jugador humano siempre queda Balanced: su personalidad no pilota la
+        // IA y su experiencia de juego no debe cambiar por el random.
+        if (nation_id == player_nation_id_) {
+            nation_ai.personality.set_profile(engine::ai::PersonalityType::Balanced);
+            continue;
+        }
+        // Elegimos uniformemente entre los 7 tipos del pool. Sustituye por
+        // completo los defaults del escenario y los overrides por nombre: cada
+        // nación recibe un tipo aleatorio, sin mantener el predeterminado.
+        nation_ai.personality.set_profile(static_cast<engine::ai::PersonalityType>(
+            rng.next_bounded(static_cast<std::uint32_t>(engine::ai::kPersonalityCount))));
     }
 }
 

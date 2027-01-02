@@ -7964,6 +7964,34 @@ void MilitarySystem::handle_move_arrive(
         return;
     }
 
+    // Un ejército en postura Pasiva evita INICIAR combate, pero NO debe atravesar
+    // posiciones enemigas: queda BLOQUEADO en el punto de contacto y espera a que
+    // el obstáculo desapareci. Antes se omitía el combate y se continuaba el
+    // movimiento (schedule_next_move_hop), lo que permitía que un ejército pasivo
+    // cruzara una batalla activa y siguiera hacia territorio enemigo desprotegido.
+    if (avoid_engagement && enemy_id != kInvalidMilitaryId &&
+        army->state != OperationalState::Retreating && army->domain == UnitDomain::Land) {
+        army->has_road_hold_pos = true;
+        army->road_hold_x = meet_x;
+        army->road_hold_y = meet_y;
+        army->road_edge_u = world::kNoProvince;
+        army->road_edge_v = world::kNoProvince;
+        infer_road_edge_for_point(*army, meet_x, meet_y, army->road_edge_u, army->road_edge_v);
+        stop_forced_march_internal(*army);
+        army->route.clear();
+        army->route_index = 0;
+        army->attack_move = false;
+        army->destination_province = world::kNoProvince;
+        army->state = OperationalState::Active;
+        cancel_border_and_contact_events(*army);
+        ++diagnostics_.moves_completed;
+        set_status_message("%s (pasivo) se detuvo al encontrar enemigo en %s.",
+                           army->name.c_str(),
+                           (final_pid < world_->provinces.size())
+                               ? world_->provinces[final_pid].name.c_str() : "?");
+        return;
+    }
+
     // Si es fuerza terrestre y alcanzó el centro de una ciudad enemiga SIN defensores presentes, ocupar territorio.
     // La postura Pasiva NO impide la captura al llegar: solo evita INICIAR combates nuevos.
     // Si la provincia está vacía (enemy_id == kInvalidMilitaryId), un ejército Pasivo debe ocuparla
@@ -8234,10 +8262,22 @@ void MilitarySystem::handle_combat_tick(
         outcome = BattleOutcome::DefenderVictory;
     } else if (def->morale <= def_retreat_thr &&
                find_friendly_retreat_province(*def) != world::kNoProvince) {
-        outcome = BattleOutcome::DefenderRetreat;
+        // La moral crítica NO debe forzar retirada del defensor si está GANANDO el
+        // combate (def_eff >= atk_eff): ganar elimina al atacante y sube la moral.
+        // Retirar solo por moral baja sería irracional (misma guard que la IA en
+        // ai_components.cpp ~4315, PR #25).
+        const bool def_winning = (def_eff * 100) >= (atk_eff * 100);
+        if (!def_winning) {
+            outcome = BattleOutcome::DefenderRetreat;
+        }
     } else if (atk->morale <= atk_retreat_thr &&
                find_friendly_retreat_province(*atk) != world::kNoProvince) {
-        outcome = BattleOutcome::AttackerRetreat;
+        // La moral crítica NO debe forzar retirada del atacante si está GANANDO el
+        // combate (atk_eff >= def_eff): ganar elimina al defensor y sube la moral.
+        const bool atk_winning = (atk_eff * 100) >= (def_eff * 100);
+        if (!atk_winning) {
+            outcome = BattleOutcome::AttackerRetreat;
+        }
     } else if (b.rounds >= 48) {
         outcome = BattleOutcome::MutualExhaustion;
     }

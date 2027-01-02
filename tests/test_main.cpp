@@ -35,8 +35,10 @@ void test_military_disembark_flows(TestContext& ctx);
 void test_military_ranged_x3_naval_edges_and_cruiser_balance(TestContext& ctx);
 void test_military_no_long_range_join_battle(TestContext& ctx);
 void test_nation_elimination_spoils_and_systems(TestContext& ctx);
+void test_military_passive_army_blocked_by_enemy(TestContext& ctx);
 void test_ai_doctrine_diplomacy_and_fog_of_war(TestContext& ctx);
 void test_ai_twelve_strategic_scenarios(TestContext& ctx);
+void test_ai_random_personalities(TestContext& ctx);
 void test_diplomacy_advanced_prompt13(TestContext& ctx);
 void test_province_ten_categories_and_building_lifecycle(TestContext& ctx);
 void test_province_chronology_morale_capitals_iso_and_save(TestContext& ctx);
@@ -92,8 +94,10 @@ int main() {
         {"military.ranged_x3_naval_edges_cruiser_balance", engine::tests::test_military_ranged_x3_naval_edges_and_cruiser_balance},
         {"military.no_long_range_join_battle", engine::tests::test_military_no_long_range_join_battle},
         {"military.nation_elimination_spoils_and_systems", engine::tests::test_nation_elimination_spoils_and_systems},
+        {"military.passive_army_blocked_by_enemy", engine::tests::test_military_passive_army_blocked_by_enemy},
         {"ai.doctrine_diplomacy_and_fog_of_war", engine::tests::test_ai_doctrine_diplomacy_and_fog_of_war},
         {"ai.twelve_strategic_scenarios", engine::tests::test_ai_twelve_strategic_scenarios},
+        {"ai.random_personalities", engine::tests::test_ai_random_personalities},
         {"ai.diplomacy_advanced_prompt13", engine::tests::test_diplomacy_advanced_prompt13},
         {"province.ten_categories_and_building_lifecycle", engine::tests::test_province_ten_categories_and_building_lifecycle},
         {"province.chronology_morale_capitals_iso_save", engine::tests::test_province_chronology_morale_capitals_iso_and_save},

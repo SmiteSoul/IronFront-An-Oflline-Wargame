@@ -337,6 +337,47 @@ if(ENGINE_BUILD_TESTS)
 
     # Simulación de conquista total: 540 días con IA total; detecta estancamiento
     # del líder (60+ días sin crecimiento) y la conquista de las Islas Británicas.
+    # Telemetría del conflicto Weimar vs Baviera (1920 histórico): reproduce
+    # headless la carga del escenario 1920 y captura batallas + decisiones de
+    # retiro entre Weimar y Baviera.
+    add_executable(telemetry_1920_weimar_bavaria
+        engine/world/rng_noise.cpp
+        engine/world/world_generator.cpp
+        engine/geo/geo_binary.cpp
+        engine/geo/geo_projector.cpp
+        engine/geo/geo_scale.cpp
+        engine/geo/geo_economy_bridge.cpp
+        engine/geo/scenario_save.cpp
+        engine/simulation/world_clock.cpp
+        engine/simulation/event_queue.cpp
+        engine/simulation/simulation_scheduler.cpp
+        engine/simulation/simulation_manager.cpp
+        engine/localization/localization.cpp
+        engine/economy/economy_system.cpp
+        engine/economy/world_market.cpp
+        engine/military/military_data.cpp
+        engine/military/generals_data.cpp
+        engine/military/naval_graph.cpp
+        engine/military/military_system.cpp
+        engine/ai/doctrine_manager.cpp
+        engine/ai/diplomacy_system.cpp
+        engine/ai/intelligence_system.cpp
+        engine/ai/ai_components.cpp
+        engine/ai/ai_manager.cpp
+        engine/politics/historical_politics_system.cpp
+        engine/victory/coalition_victory_system.cpp
+        engine/newspaper/news_language_es.cpp
+        engine/newspaper/newspaper_system.cpp
+        engine/province/province_manager.cpp
+        engine/province/iso_city_renderer.cpp
+        engine/runtime/feedback_system.cpp
+        tests/telemetry_1920_weimar_bavaria.cpp
+    )
+    target_link_libraries(telemetry_1920_weimar_bavaria PRIVATE engine_core)
+    engine_apply_compiler_options(telemetry_1920_weimar_bavaria)
+
+    # Simulación de conquista total: 540 días con IA total; detecta estancamiento
+    # del líder (60+ días sin crecimiento) y la conquista de las Islas Británicas.
     add_executable(scenario_conquest_sim
         engine/world/rng_noise.cpp
         engine/world/world_generator.cpp

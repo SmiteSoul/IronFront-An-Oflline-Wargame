@@ -1477,4 +1477,68 @@ void test_prompt3_europa1908_30day_benchmark(TestContext& ctx) {
     CHECK_EQ(ctx, run_b.market.compute_checksum(), run_a.market.compute_checksum());
 }
 
+void test_ai_random_personalities(TestContext& ctx) {
+    // 1) Todas las naciones reciben un tipo válido del pool y el random
+    //    sustituye los defaults (al menos una difiere del preasignado).
+    {
+        HeadlessAISandbox sb;
+        CHECK(ctx, sb.init(8443ULL, false, 0xFFU));
+        const std::size_t n = sb.ai.nation_count();
+        CHECK(ctx, n > 0U);
+
+        std::vector<ai::PersonalityType> before;
+        before.reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            before.push_back(sb.ai.nation_ai(static_cast<std::uint8_t>(i))->personality.profile());
+        }
+
+        sb.ai.assign_random_personalities();
+
+        bool all_valid = true;
+        bool at_least_one_changed = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            const ai::PersonalityType p =
+                sb.ai.nation_ai(static_cast<std::uint8_t>(i))->personality.profile();
+            const int v = static_cast<int>(p);
+            if (v < 0 || v >= static_cast<int>(ai::kPersonalityCount)) {
+                all_valid = false;
+            }
+            if (p != before[i]) {
+                at_least_one_changed = true;
+            }
+        }
+        CHECK(ctx, all_valid);
+        CHECK(ctx, at_least_one_changed);
+    }
+
+    // 2) Determinismo: misma semilla -> misma asignación en cada nación.
+    {
+        HeadlessAISandbox a;
+        CHECK(ctx, a.init(1234ULL, false, 0xFFU));
+        a.ai.assign_random_personalities();
+
+        HeadlessAISandbox b;
+        CHECK(ctx, b.init(1234ULL, false, 0xFFU));
+        b.ai.assign_random_personalities();
+
+        const std::size_t n = a.ai.nation_count();
+        bool same = (n == b.ai.nation_count());
+        for (std::size_t i = 0; i < n && same; ++i) {
+            if (a.ai.nation_ai(static_cast<std::uint8_t>(i))->personality.profile() !=
+                b.ai.nation_ai(static_cast<std::uint8_t>(i))->personality.profile()) {
+                same = false;
+            }
+        }
+        CHECK(ctx, same);
+    }
+
+    // 3) El jugador humano siempre queda Balanced.
+    {
+        HeadlessAISandbox sb;
+        CHECK(ctx, sb.init(8443ULL, false, 0U));
+        sb.ai.assign_random_personalities();
+        CHECK(ctx, sb.ai.nation_ai(0)->personality.profile() == ai::PersonalityType::Balanced);
+    }
+}
+
 } // namespace engine::tests

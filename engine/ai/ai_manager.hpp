@@ -95,6 +95,12 @@ public:
     void set_nation_ai_controlled(std::uint8_t nation_id, bool controlled) noexcept;
     bool is_nation_ai_controlled(std::uint8_t nation_id) const noexcept;
     void set_nation_personality(std::uint8_t nation_id, PersonalityType type) noexcept;
+
+    /// Asigna a cada nación una personalidad elegida al azar del pool de 7 tipos,
+    /// sustituyendo por completo los defaults del escenario (incluidos los overrides
+    /// por nombre). Usado cuando el jugador activa "Personalidades aleatorias" en el
+    /// setup de campaña o espectador.
+    void assign_random_personalities() noexcept;
     void on_nation_eliminated(
         std::uint8_t eliminated_nation,
         std::uint8_t victor_nation,
@@ -139,6 +145,7 @@ private:
     void assign_default_personalities() noexcept;
 
     AIConfig config_ = {};
+    std::uint8_t player_nation_id_ = 0;
     world::WorldMap* world_ = nullptr;
     simulation::SimulationManager* sim_ = nullptr;
     economy::EconomySystem* econ_ = nullptr;

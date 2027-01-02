@@ -874,6 +874,7 @@ struct IronFrontApp {
     bool show_benchmark_modal = false;
     std::string benchmark_results;
     engine::geo::AdminDetailLevel spectator_detail = engine::geo::AdminDetailLevel::Admin1;
+    bool spectator_randomize_personalities = false;
     int wizard_step = 0;
     std::uint8_t wizard_nation_id = 0;
     std::uint8_t wizard_setup_edit_nation = 0;
@@ -4187,10 +4188,11 @@ constexpr HudButton kWizSetupResetAll   {kMenuX + 350, kMenuY + 428, 160, 32, "R
 constexpr HudButton kWizSetupNext       {kMenuX + kMenuW - 222, kMenuY + 428, 200, 32, "CONFIRMAR >"};
 
 // Botones Paso 3 (Confirmación)
-constexpr HudButton kWiz2BtnLvlN2    {kMenuX + 240, kMenuY + 330, 180, 30, "PROVINCIAS (N2)"};
-constexpr HudButton kWiz2BtnLvlN1    {kMenuX + 440, kMenuY + 330, 180, 30, "PAÍSES (N1)"};
-constexpr HudButton kWiz2BtnBack     {kMenuX + 22,  kMenuY + 428, 140, 32, "< VOLVER"};
-constexpr HudButton kWiz2BtnPlay     {kMenuX + 280, kMenuY + 382, 300, 42, "¡COMENZAR PARTIDA!"};
+constexpr HudButton kWiz2BtnLvlN2    {kMenuX + 240, kMenuY + 316, 180, 30, "PROVINCIAS (N2)"};
+constexpr HudButton kWiz2BtnLvlN1    {kMenuX + 440, kMenuY + 316, 180, 30, "PAÍSES (N1)"};
+constexpr HudButton kWiz2BtnPers     {kMenuX + 230, kMenuY + 368, 400, 26, ""};
+constexpr HudButton kWiz2BtnBack     {kMenuX + 22,  kMenuY + 450, 140, 32, "< VOLVER"};
+constexpr HudButton kWiz2BtnPlay     {kMenuX + 280, kMenuY + 402, 300, 42, "¡COMENZAR PARTIDA!"};
 
 void run_benchmark(IronFrontApp& app);          // definido mas abajo (benchmark del motor)
 void render_benchmark_modal(IronFrontApp& app, int ox, int oy) noexcept;
@@ -4404,6 +4406,8 @@ void handle_main_menu_click(IronFrontApp& app, int lx, int ly) noexcept {
             app.wizard_detail = engine::geo::AdminDetailLevel::Admin1;
         } else if (point_in_button(lx, ly, kWiz2BtnLvlN1)) {
             app.wizard_detail = engine::geo::AdminDetailLevel::Country;
+        } else if (point_in_button(lx, ly, kWiz2BtnPers)) {
+            app.wizard_setup.randomize_personalities = !app.wizard_setup.randomize_personalities;
         } else if (point_in_button(lx, ly, kWiz2BtnBack)) {
             app.wizard_step = 2;
         } else if (point_in_button(lx, ly, kWiz2BtnPlay)) {
@@ -4415,6 +4419,11 @@ void handle_main_menu_click(IronFrontApp& app, int lx, int ly) noexcept {
             if (!is_1920_play || app.wizard_setup.mode != engine::politics::ScenarioPresetMode::HistoricalDefault1908) {
                 engine::politics::apply_scenario_setup_1908(
                     app.world, app.sim, app.econ, app.mil, app.pm, app.politics, app.wizard_setup);
+            }
+            if (app.wizard_setup.randomize_personalities) {
+                // El random sustituye por completo los defaults del escenario
+                // (incluidos los overrides por nombre) en todas las naciones IA.
+                app.ai.assign_random_personalities();
             }
             for (std::size_t i = 0; i < app.world.nations.size(); ++i) {
                 app.ai.set_nation_ai_controlled(static_cast<std::uint8_t>(i), static_cast<std::uint8_t>(i) != nid);
@@ -4916,9 +4925,18 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
 
     const char* lvl_hdr = "NIVEL DE DETALLE DEL MAPA:";
     const int lw = engine::platform::utf8_glyph_count(lvl_hdr) * 6;
-    draw_bitmap_text(app.renderer, mx + (kMenuW - lw) / 2, my + 312, lvl_hdr, kBrass, 1);
+    draw_bitmap_text(app.renderer, mx + (kMenuW - lw) / 2, my + 300, lvl_hdr, kBrass, 1);
     draw_wbtn(kWiz2BtnLvlN2, app.wizard_detail == engine::geo::AdminDetailLevel::Admin1, kCream, 1);
     draw_wbtn(kWiz2BtnLvlN1, app.wizard_detail == engine::geo::AdminDetailLevel::Country, kCream, 1);
+
+    const char* pers_hdr = "PERSONALIDADES DE LA IA:";
+    const int pw = engine::platform::utf8_glyph_count(pers_hdr) * 6;
+    draw_bitmap_text(app.renderer, mx + (kMenuW - pw) / 2, my + 352, pers_hdr, kBrass, 1);
+    {
+        HudButton pb = kWiz2BtnPers;
+        pb.label = app.wizard_setup.randomize_personalities ? "ALEATORIAS (RANDOM)" : "DEFAULT (ESCENARIO)";
+        draw_wbtn(pb, app.wizard_setup.randomize_personalities, kCream, 1);
+    }
 
     draw_wbtn(kWiz2BtnBack, false, kCream, 1);
     draw_wbtn(kWiz2BtnPlay, true, kCream, 2);
@@ -5910,6 +5928,9 @@ void poll_events(IronFrontApp& app) noexcept {
                                     engine::politics::apply_scenario_setup_1908(
                                         app.world, app.sim, app.econ, app.mil, app.pm, app.politics, spec_cfg);
                                 }
+                                if (app.spectator_randomize_personalities) {
+                                    app.ai.assign_random_personalities();
+                                }
                                 enter_spectator_mode(app);
                             } else if (lx >= sx_m + 24 && lx < sx_m + 436 && ly >= sy_m + 220 && ly < sy_m + 250) {
                                 app.show_spectator_setup_modal = false;
@@ -5917,9 +5938,14 @@ void poll_events(IronFrontApp& app) noexcept {
                                 engine::politics::ScenarioSetupConfig spec_cfg;
                                 spec_cfg.mode = engine::politics::ScenarioPresetMode::BalancedStart;
                                 engine::politics::apply_scenario_setup_1908(
-                                    app.world, app.sim, app.econ, app.mil, app.pm, app.politics, spec_cfg);
+                                        app.world, app.sim, app.econ, app.mil, app.pm, app.politics, spec_cfg);
+                                if (app.spectator_randomize_personalities) {
+                                    app.ai.assign_random_personalities();
+                                }
                                 enter_spectator_mode(app);
-                            } else if (lx >= sx_m + 160 && lx < sx_m + 300 && ly >= sy_m + 282 && ly < sy_m + 308) {
+                            } else if (lx >= sx_m + 24 && lx < sx_m + 436 && ly >= sy_m + 298 && ly < sy_m + 324) {
+                                app.spectator_randomize_personalities = !app.spectator_randomize_personalities;
+                            } else if (lx >= sx_m + 160 && lx < sx_m + 300 && ly >= sy_m + 340 && ly < sy_m + 366) {
                                 app.show_spectator_setup_modal = false;
                             }
                         } else if (app.show_options_modal) {
@@ -14258,7 +14284,7 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
     if (app->show_main_menu && app->show_spectator_setup_modal) {
         namespace hud = engine::runtime::hud;
         const bool is_1920_spec = (app->selected_scenario == engine::politics::ScenarioId::WorldInFlames1920);
-        const int sx_m = ox + 250, sy_m = oy + 104, sw_m = 460, sh_m = 324;
+        const int sx_m = ox + 250, sy_m = oy + 104, sw_m = 460, sh_m = 372;
         hud::fill_rc(app->renderer, sx_m - 6, sy_m - 6, sw_m + 12, sh_m + 12, Color{8, 12, 16, 195});
         hud::draw_panel(app->renderer, sx_m, sy_m, sw_m, sh_m, true);
         hud::draw_text(app->renderer, sx_m + 18, sy_m + 13, "MODO ESPECTADOR (IA vs IA) - CONFIGURACIÓN", hud::kBrass, 380);
@@ -14297,8 +14323,15 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
         hud::draw_text(app->renderer, sx_m + 28, sy_m + 254,
                        "Todas las provincias vírgenes (0 edificios) y salida neutral justa.", hud::kCream, 404);
 
-        hud::draw_button_box(app->renderer, sx_m + 160, sy_m + 282, 140, 26, "CANCELAR",
-                             false, point_in_button(app->mouse_lx, app->mouse_ly, HudButton{410, 386, 140, 26, ""}), hud::kMuted);
+        hud::draw_text(app->renderer, sx_m + 24, sy_m + 282, "PERSONALIDADES DE LA IA:", hud::kMuted, 320);
+        hud::draw_button_box(app->renderer, sx_m + 24, sy_m + 298, 412, 26,
+                             app->spectator_randomize_personalities ? "ALEATORIAS (RANDOM)" : "DEFAULT (ESCENARIO)",
+                             app->spectator_randomize_personalities,
+                             point_in_button(app->mouse_lx, app->mouse_ly, HudButton{274, 402, 412, 26, ""}),
+                             app->spectator_randomize_personalities ? hud::kCyan : hud::kCream);
+
+        hud::draw_button_box(app->renderer, sx_m + 160, sy_m + 340, 140, 26, "CANCELAR",
+                             false, point_in_button(app->mouse_lx, app->mouse_ly, HudButton{410, 444, 140, 26, ""}), hud::kMuted);
     }
 
     // 2e-cuarto. Modal de Resultados del Benchmark del motor

@@ -2259,6 +2259,78 @@ void test_military_no_long_range_join_battle(TestContext& ctx) {
     }
 }
 
+void test_military_passive_army_blocked_by_enemy(TestContext& ctx) {
+    // Regresión: un ejército en postura Pasiva que se mueve hacia un destino y encuentra
+    // un ejército enemigo en su camino debe quedar BLOQUEADO en el punto de contacto,
+    // NO atravesarlo y seguir hacia territorio enemigo desprotegido. La postura Pasiva
+    // evita INICIAR combate, pero no permite cruzar posiciones enemigas.
+    SyntheticMaritimeWorld sw;
+    sw.init_base(360, 160);
+    {
+        world::Nation n2 = {};
+        n2.id = 2;
+        n2.name = "Nación 2";
+        sw.world.nations.push_back(n2);
+    }
+    // A (nación 0) -> B (nación 1, enemigo) -> C (nación 0, destino).
+    const std::uint16_t p_a = sw.add_land_rect(20, 50, 80, 110, 0, "A", false);
+    const std::uint16_t p_b = sw.add_land_rect(95, 50, 155, 110, 1, "B", false);
+    const std::uint16_t p_c = sw.add_land_rect(170, 50, 230, 110, 0, "C", false);
+    sw.add_land_neighbor(p_a, p_b);
+    sw.add_land_neighbor(p_b, p_c);
+    sw.finish();
+
+    // Hostilidad: 0 vs 1 hostiles; 0 vs 2 y 1 vs 2 neutrales.
+    struct Rel { int dummy = 0; } rel;
+    sw.mil.set_hostility_predicate(
+        [](void* ud, std::uint8_t a, std::uint8_t b) noexcept -> bool {
+            (void)ud;
+            return (a == 0 && b == 1) || (a == 1 && b == 0);
+        }, &rel);
+    sw.mil.set_transit_predicate(
+        [](void* ud, std::uint8_t army_n, std::uint8_t prov_n) noexcept -> bool {
+            (void)ud; (void)army_n; (void)prov_n;
+            return true; // Permitir trazar la ruta hacia el destino.
+        }, &rel);
+
+    // Ejército bloqueador enemigo (nación 1) en el centro de B.
+    std::uint32_t blocker_id = 0;
+    CHECK(ctx, sw.mil.spawn_units_direct(1, p_b, military::UnitType::Infantry, 40, &blocker_id).is_ok());
+
+    // Ejército pasivo (nación 0) en A, ordenado moverse a C (ruta A->B->C).
+    std::uint32_t passive_id = 0;
+    CHECK(ctx, sw.mil.spawn_units_direct(0, p_a, military::UnitType::Infantry, 30, &passive_id).is_ok());
+    CHECK(ctx, sw.mil.set_combat_posture(passive_id, military::CombatPosture::Passive).is_ok());
+    CHECK(ctx, sw.mil.issue_move_order(passive_id, p_c).is_ok());
+
+    // Avanzar la duración exacta del primer salto A->B para que el pasivo
+    // alcance la provincia B (donde aguarda el bloqueador enemigo).
+    const auto* a0 = sw.mil.find_army(passive_id);
+    CHECK(ctx, a0 != nullptr);
+    const std::int64_t hop_a_b = a0->move_eta_time - a0->move_start_time;
+    CHECK(ctx, hop_a_b > 0);
+    sw.sim.advance_by_seconds(hop_a_b);
+
+    // Un paso más para que se resuelva el contacto en B.
+    sw.sim.advance_by_seconds(60);
+
+    const auto* after = sw.mil.find_army(passive_id);
+    CHECK(ctx, after != nullptr);
+    if (after != nullptr) {
+        // NO debe haber llegado a C (destino): queda bloqueado en A o B.
+        CHECK(ctx, after->location_province != p_c);
+        // NO debe haber iniciado batalla (pasivo no inicia combate).
+        CHECK(ctx, after->active_battle_id == military::kInvalidMilitaryId);
+        // Debe estar detenido (hold position) en el punto de contacto, no en tránsito.
+        CHECK(ctx, after->state == military::OperationalState::Active);
+        CHECK(ctx, after->has_road_hold_pos);
+        CHECK(ctx, after->move_event_id == simulation::kInvalidEventId);
+    }
+    // El bloqueador no debe tener una batalla iniciada por el pasivo.
+    const auto* blk = sw.mil.find_army(blocker_id);
+    CHECK(ctx, blk != nullptr && blk->active_battle_id == military::kInvalidMilitaryId);
+}
+
 } // namespace engine::tests
 
 
