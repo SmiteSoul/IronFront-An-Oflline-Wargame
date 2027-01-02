@@ -3118,7 +3118,12 @@ bool LogisticsAI::plan_and_execute_amphibious(
             fleet_ids.push_back(a.id);
         }
     }
-    if (fleet_ids.empty()) return false;
+    // NOTA: no hay "return false" aquí si no hay flotas con capacidad de
+    // transporte. La IA no produce buques Transport, pero cada soldado
+    // terrestre es una capacidad de transporte POTENCIAL (su cargo_weight).
+    // El bloque "transportes potenciales" de abajo itera ejércitos terrestres
+    // y emite órdenes de movimiento a islas; el motor (plan_auto_sea_crossing
+    // + start_auto_embark) crea el convoy automático y carga las tropas.
 
     const std::uint32_t main_lm = compute_main_landmass_id(*ctx.world);
     bool did_any_action = false;
@@ -3561,6 +3566,177 @@ bool LogisticsAI::plan_and_execute_amphibious(
                                 78 + adv.total_modifier, 2,
                                 adv.primary_principle.empty() ? "Seguridad de convoyes anfibios" : adv.primary_principle.c_str(),
                                 buf);
+    }
+
+    // === TRANSPORTES POTENCIALES (rediseño) ===
+    // La IA no produce buques Transport, pero cada soldado terrestre es una
+    // capacidad de transporte POTENCIAL: su cargo_weight (peso de carga) define
+    // cuántos "transportes" equivale. En lugar de exigir una flota con
+    // capacidad de transporte (que nunca existe), iteramos ejércitos terrestres
+    // costeros y emitimos una orden de movimiento a una isla enemiga
+    // alcanzable por mar. El motor (issue_move_order -> plan_auto_sea_crossing
+    // -> start_auto_embark) crea el convoy automático y carga las tropas,
+    // materializando el transporte potencial sin flotas pre-construidas.
+    // Solo se usan ejércitos disponibles (Activos, sin orden de movimiento
+    // activa, no retrasados) de provincias costeras con puerto, y se respeta
+    // el piso de guarnición para no vaciar defensas frontales.
+    {
+        const std::int32_t total_land_u = count_nation_land_units(ctx);
+        const NationIntelView* view = ctx.intel->nation_view(ctx.nation_id);
+        const std::int64_t mil_day = std::max<std::int64_t>(1,
+            static_cast<std::int64_t>(ctx.now / simulation::kSecondsPerDay) + 1);
+        const std::int32_t fog_default_def = std::clamp(5 + static_cast<std::int32_t>(mil_day) / 3, 6, 12);
+        std::array<int, kMaxAINations> enemy_prov_counts = {};
+        for (const world::Province& pr : ctx.world->provinces) {
+            if (pr.nation_id < kMaxAINations) ++enemy_prov_counts[pr.nation_id];
+        }
+
+        struct LandArmyCand {
+            std::uint32_t army_id = military::kInvalidMilitaryId;
+            std::uint16_t src_pid = world::kNoProvince;
+            std::uint32_t comp = 0U;
+            std::int32_t atk = 0;
+            std::int32_t qty = 0;
+            std::int32_t cargo_w = 0;
+        };
+        std::vector<LandArmyCand> land_cands;
+        land_cands.reserve(32U);
+        for (const military::Army& a : ctx.mil->armies()) {
+            if (!a.is_alive() || a.owner_nation != ctx.nation_id) continue;
+            if (a.domain != military::UnitDomain::Land) continue;
+            if (a.state != military::OperationalState::Active) continue;
+            if (a.destination_province != world::kNoProvince) continue; // ya tiene orden activa
+            if (a.delay_event_id != simulation::kInvalidEventId && a.delay_until_time > ctx.now) continue;
+            const std::uint16_t pid = a.location_province;
+            if (pid == world::kNoProvince || pid >= ctx.world->provinces.size()) continue;
+            const world::Province& pr = ctx.world->provinces[pid];
+            if (!pr.is_coastal) continue;
+            const auto& ports = ctx.mil->naval_graph().ports_for_province(pid);
+            if (ports.empty()) continue;
+            std::uint32_t comp = 0U;
+            for (std::uint32_t pn : ports) {
+                if (const auto* nd = ctx.mil->naval_graph().node(pn)) { comp = nd->water_component; break; }
+            }
+            // Carga de transporte potencial (excluir cañones ferroviarios).
+            std::int32_t cargo_w = 0;
+            bool has_railgun = false;
+            for (const auto& ug : a.units) {
+                if (ug.quantity <= 0) continue;
+                if (ug.type == military::UnitType::RailroadGun) { has_railgun = true; break; }
+                const std::int32_t uw = ctx.mil->config().units[static_cast<std::size_t>(ug.type)].cargo_weight;
+                if (uw > 0) cargo_w += ug.quantity * uw;
+            }
+            if (has_railgun || cargo_w <= 0) continue;
+            const std::int32_t qty = a.total_quantity();
+            if (qty <= 0) continue;
+            // Piso de guarnición: no vaciar una provincia frontera de defensores.
+            const std::int32_t floor = compute_province_garrison_floor(
+                ctx, pid, world::kNoProvince, threats, total_land_u);
+            std::int32_t prov_units = 0;
+            for (const military::Army& ar : ctx.mil->armies()) {
+                if (ar.is_alive() && ar.owner_nation == ctx.nation_id &&
+                    ar.domain == military::UnitDomain::Land && ar.location_province == pid) {
+                    prov_units += ar.total_quantity();
+                }
+            }
+            const std::int32_t spare = std::max<std::int32_t>(0, prov_units - floor);
+            if (spare < 2) continue;
+            land_cands.push_back({a.id, pid, comp, army_power(*ctx.mil, a, true), qty, cargo_w});
+        }
+
+        std::sort(land_cands.begin(), land_cands.end(),
+                  [](const LandArmyCand& x, const LandArmyCand& y) { return x.atk > y.atk; });
+
+        for (const LandArmyCand& lc : land_cands) {
+            if (out_amphibious_planned >= 3) break; // límite por tick
+            const military::Army* a = ctx.mil->find_army(lc.army_id);
+            if (a == nullptr || !a->is_alive() || a->state != military::OperationalState::Active) continue;
+            if (a->destination_province != world::kNoProvince) continue;
+
+            struct IslandCand {
+                std::uint16_t pid;
+                std::uint8_t nid;
+                std::int32_t est_def;
+                std::int32_t fort_lvl;
+                std::int32_t score;
+            };
+            std::vector<IslandCand> islc;
+            islc.reserve(32U);
+            for (const world::Province& p : ctx.world->provinces) {
+                if (!p.is_coastal || p.nation_id == ctx.nation_id || p.nation_id >= kMaxAINations) continue;
+                if (!ctx.diplo->is_at_war(ctx.nation_id, p.nation_id)) continue;
+                if (!is_real_island_province(*ctx.world, main_lm, p.id)) continue;
+                const auto& iports = ctx.mil->naval_graph().ports_for_province(p.id);
+                if (iports.empty()) continue;
+                bool comp_ok = (lc.comp == 0U);
+                if (!comp_ok) {
+                    for (std::uint32_t pn : iports) {
+                        if (const auto* nd = ctx.mil->naval_graph().node(pn)) {
+                            if (nd->water_component == lc.comp) { comp_ok = true; break; }
+                        }
+                    }
+                }
+                if (!comp_ok) continue;
+                const std::int32_t fort_lvl = (ctx.pm != nullptr)
+                    ? static_cast<std::int32_t>(ctx.pm->building_level(p.id, province::BuildingType::Fortress))
+                    : 0;
+                const bool intel_known = (view != nullptr &&
+                                         view->provinces[p.id].level != KnowledgeLevel::Unknown &&
+                                         view->provinces[p.id].confidence_pct >= 50 &&
+                                         fort_lvl < 2);
+                const std::int32_t est_def = intel_known
+                    ? view->provinces[p.id].estimated_strength
+                    : std::max(view != nullptr ? view->provinces[p.id].estimated_strength : 0,
+                               fog_default_def + (fort_lvl >= 2 ? 6 : 0));
+                const bool is_holdout = (p.nation_id < kMaxAINations && enemy_prov_counts[p.nation_id] <= 3);
+                const std::int32_t ratio = (lc.atk * 100) / std::max(1, est_def);
+                const bool weak_target = (intel_known && est_def <= 6 && lc.qty >= 2 && fort_lvl <= 1);
+                const bool can_finish_holdout = is_holdout && est_def <= 12 && fort_lvl <= 1;
+                if (!(ratio >= 100 || weak_target || can_finish_holdout)) continue;
+                std::int32_t score = ratio;
+                if (is_holdout) score += 42;
+                if (ctx.capital_province(p.nation_id) == p.id) score += 30;
+                const float dx = p.center_x - ctx.world->provinces[lc.src_pid].center_x;
+                const float dy = p.center_y - ctx.world->provinces[lc.src_pid].center_y;
+                score -= static_cast<std::int32_t>(std::sqrt(dx * dx + dy * dy) / 8.0f);
+                islc.push_back({p.id, p.nation_id, est_def, fort_lvl, score});
+            }
+            if (islc.empty()) continue;
+            std::sort(islc.begin(), islc.end(),
+                      [](const IslandCand& x, const IslandCand& y) { return x.score > y.score; });
+
+            // Emitir orden de movimiento a la isla mejor puntuada. issue_move_order
+            // valida el cruce marítimo y, si falla la ruta terrestre, activa el
+            // auto-embarque (plan_auto_sea_crossing) que crea el convoy.
+            for (const IslandCand& ic : islc) {
+                if (ctx.mil->issue_move_order(lc.army_id, ic.pid).is_ok()) {
+                    const std::uint16_t origin_pid = lc.src_pid;
+                    Campaign* camp = planner.create_or_update_campaign(
+                        CampaignKind::AmphibiousInvasion, ic.nid, ic.pid, origin_pid,
+                        lc.cargo_w * 5, 0, true, ctx.now,
+                        "Ejército terrestre como transporte potencial (auto-embarque)",
+                        "Auto-embarque cancelado o convoy hundido",
+                        "Isla alcanzable por mar desde costa propia");
+                    if (camp != nullptr) {
+                        camp->assigned_armies.push_back(lc.army_id);
+                        camp->embarked = false; // se embarca al llegar al puerto (auto)
+                        camp->status = CampaignStatus::Executing;
+                    }
+                    ++out_amphibious_planned;
+                    did_any_action = true;
+                    char buf[200];
+                    std::snprintf(buf, sizeof(buf),
+                                  "%s usa %d soldados como transportes potenciales e invade %s (carga %d).",
+                                  ctx.nation_name(ctx.nation_id),
+                                  static_cast<int>(lc.qty),
+                                  ctx.province_name(ic.pid),
+                                  static_cast<int>(lc.cargo_w));
+                    decisions.record_direct(ctx.nation_id, ctx.now, "Anfibio",
+                                            80, 2, "Invasión anfibia por transportes potenciales", buf);
+                    break;
+                }
+            }
+        }
     }
     return did_any_action;
 }
@@ -5391,7 +5567,6 @@ void MilitaryAI::execute(
                        : nullptr;
     const std::uint8_t col_target = (my_col != nullptr) ? my_col->coordinated_target_nation : world::kNoNation;
     const std::int32_t total_land_units = count_nation_land_units(ctx);
-    const std::uint32_t main_lm = compute_main_landmass_id(*ctx.world);
 
     auto count_friendly_armies_in = [&](std::uint16_t pid) noexcept -> int {
         int cnt = 0;
@@ -5854,80 +6029,6 @@ void MilitaryAI::execute(
             1, static_cast<std::int32_t>(ctx.now / simulation::kSecondsPerDay) + 1);
         const std::int32_t fog_default_def = std::clamp(5 + mil_day / 3, 6, 12);
 
-        // Búsqueda de objetivos isleños para ejércitos costeros sin objetivo
-        // terrestre contiguo. La orden de movimiento a la isla activa el
-        // auto-embarque (plan_auto_sea_crossing) en el sistema militar: el
-        // ejército navega y desembarca en la isla sin necesidad de flotas de
-        // transporte pre-construidas. Rompe el ciclo de dependencia: sin
-        // transports previos, la IA nunca atacaba islas.
-        auto find_island_target = [&](const military::Army* a) noexcept -> AtkCandidate {
-            AtkCandidate best;
-            best.army_id = military::kInvalidMilitaryId;
-            if (a == nullptr || a->location_province >= ctx.world->provinces.size()) return best;
-            const world::Province& cur_p = ctx.world->provinces[a->location_province];
-            if (!cur_p.is_coastal) return best;
-            const auto& my_ports = ctx.mil->naval_graph().ports_for_province(cur_p.id);
-            if (my_ports.empty()) return best;
-            std::uint32_t my_comp = 0U;
-            for (std::uint32_t pn : my_ports) {
-                if (const auto* nd = ctx.mil->naval_graph().node(pn)) { my_comp = nd->water_component; break; }
-            }
-            const std::int32_t my_atk = army_power(*ctx.mil, *a, true);
-            const std::int32_t my_qty = a->total_quantity();
-            for (const world::Province& p : ctx.world->provinces) {
-                if (!p.is_coastal || p.nation_id == ctx.nation_id || p.nation_id >= kMaxAINations) continue;
-                if (!ctx.diplo->is_at_war(ctx.nation_id, p.nation_id)) continue;
-                if (!is_real_island_province(*ctx.world, main_lm, p.id)) continue;
-                const auto& ports = ctx.mil->naval_graph().ports_for_province(p.id);
-                if (ports.empty()) continue;
-                bool comp_ok = (my_comp == 0U);
-                if (!comp_ok) {
-                    for (std::uint32_t pn : ports) {
-                        if (const auto* nd = ctx.mil->naval_graph().node(pn)) {
-                            if (nd->water_component == my_comp) { comp_ok = true; break; }
-                        }
-                    }
-                }
-                if (!comp_ok) continue;
-                const std::int32_t fort_lvl = (ctx.pm != nullptr)
-                    ? static_cast<std::int32_t>(ctx.pm->building_level(p.id, province::BuildingType::Fortress))
-                    : 0;
-                const bool intel_known = (view != nullptr &&
-                                         view->provinces[p.id].level != KnowledgeLevel::Unknown &&
-                                         view->provinces[p.id].confidence_pct >= 50 &&
-                                         fort_lvl < 2);
-                const std::int32_t est_def = intel_known
-                    ? view->provinces[p.id].estimated_strength
-                    : std::max(view != nullptr ? view->provinces[p.id].estimated_strength : 0,
-                               fog_default_def + (fort_lvl >= 2 ? 6 : 0));
-                const bool is_holdout = (p.nation_id < kMaxAINations && enemy_prov_counts[p.nation_id] <= 3);
-                const std::int32_t ratio = (my_atk * 100) / std::max(1, est_def);
-                const bool weak_target = (intel_known && est_def <= 6 && my_qty >= 2 && fort_lvl <= 1);
-                const bool can_finish_holdout = is_holdout && est_def <= 12 && fort_lvl <= 1;
-                if (!(ratio >= min_atk_ratio || weak_target || can_finish_holdout)) continue;
-                std::int32_t score = ratio + (weights.expansion - 100) / 2;
-                if (p.nation_id == primary_front_enemy) score += 35;
-                if (p.nation_id == col_target) score += 45;
-                if (my_col != nullptr && my_col->coordinated_target_province == p.id) score += 35;
-                if (is_holdout) score += 42;
-                if (ctx.capital_province(p.nation_id) == p.id) score += 30;
-                // Penalidad por travesía marítima: priorizar islas cercanas.
-                const float dx = p.center_x - cur_p.center_x;
-                const float dy = p.center_y - cur_p.center_y;
-                score -= static_cast<std::int32_t>(std::sqrt(dx * dx + dy * dy) / 8.0f);
-                if (score > best.score) {
-                    best.army_id = a->id;
-                    best.from_prov = cur_p.id;
-                    best.to_prov = p.id;
-                    best.enemy = p.nation_id;
-                    best.score = score;
-                    best.est_def = est_def;
-                    best.fort_lvl = fort_lvl;
-                }
-            }
-            return best;
-        };
-
         for (std::uint32_t aid : idle_land_ids) {
             if (std::find(used_army_ids.begin(), used_army_ids.end(), aid) != used_army_ids.end()) continue;
             const military::Army* a = ctx.mil->find_army(aid);
@@ -6030,11 +6131,6 @@ void MilitaryAI::execute(
                         best_for_army = link;
                     }
                 }
-            }
-            // Sin objetivo terrestre contiguo: tentar una isla enemiga
-            // alcanzable por mar (activa el auto-embarque al emitir la orden).
-            if (best_for_army.army_id == military::kInvalidMilitaryId) {
-                best_for_army = find_island_target(a);
             }
             if (best_for_army.army_id != military::kInvalidMilitaryId) {
                 candidates.push_back(best_for_army);
