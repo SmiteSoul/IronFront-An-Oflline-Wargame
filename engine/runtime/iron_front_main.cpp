@@ -4934,7 +4934,7 @@ void render_main_menu_wizard(const IronFrontApp& app, int ox, int oy) noexcept {
     draw_bitmap_text(app.renderer, mx + (kMenuW - pw) / 2, my + 352, pers_hdr, kBrass, 1);
     {
         HudButton pb = kWiz2BtnPers;
-        pb.text = app.wizard_setup.randomize_personalities ? "ALEATORIAS (RANDOM)" : "DEFAULT (ESCENARIO)";
+        pb.label = app.wizard_setup.randomize_personalities ? "ALEATORIAS (RANDOM)" : "DEFAULT (ESCENARIO)";
         draw_wbtn(pb, app.wizard_setup.randomize_personalities, kCream, 1);
     }
 
