@@ -4306,8 +4306,13 @@ void TacticalAI::execute(
             : ctx.config->retreat_power_ratio_pct;
         const bool severely_outnumbered = (my_p * 100) < (en_p * effective_retreat_pct);
         const bool critical_morale = my_a->morale < (has_general ? 36 : 30);
+        // La moral crítica NO debe forzar retirada si el ejército está GANANDO la batalla
+        // (ratio >= 100%): ganar sube la moral (+victory_morale_gain) y elimina al enemigo,
+        // así que huir solo por la moral baja sería irracional. Solo retirar por moral
+        // crítica cuando además NO domina el combate (no está ganando).
+        const bool is_winning = (my_p * 100) >= (en_p * 100);
 
-        if (severely_outnumbered || critical_morale) {
+        if (severely_outnumbered || (critical_morale && !is_winning)) {
             const auto err = ctx.mil->order_retreat(my_a->id);
             if (err.is_ok()) {
                 ++out_retreats;
