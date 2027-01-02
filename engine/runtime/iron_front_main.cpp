@@ -2950,12 +2950,10 @@ void set_map_zoom(IronFrontApp& app, int new_zoom) noexcept {
     const bool prev_lod4 = (engine::runtime::lod_for_zoom(prev_zoom) == engine::runtime::LodLevel::Lod4_Continental);
     const bool next_lod4 = (engine::runtime::lod_for_zoom(clamped) == engine::runtime::LodLevel::Lod4_Continental);
     if (prev_lod4 != next_lod4) {
+        // Los clústeres continentales ya no se usan para el render de LOD4
+        // (cada ejército se dibuja como punto individual), así que no hay
+        // reconstrucción de clusters en la transición de zoom.
         app.map_dirty = true;
-        if (next_lod4) {
-            // Los clústeres continentales se calculan en píxeles de pantalla: al
-            // entrar en LOD4 hay que reconstruirlos con la cámara actual.
-            rebuild_lod4_clusters(app, app.sim.current_time());
-        }
     }
     const float half_vw = (static_cast<float>(kLogicalWidth) * 0.5f) / static_cast<float>(clamped);
     const float half_vh = (static_cast<float>(kMapViewHeight) * 0.5f) / static_cast<float>(clamped);
@@ -3170,88 +3168,32 @@ void apply_strategic_left_single_click(
     logical_to_map_coords(app, lx, ly, mx, my);
     const std::uint16_t pid = app.world.province_at(mx, my);
 
-    // Seleccionar CUALQUIER ejército o agrupación continental visible (LOD 0..4)
-    // preservando la selección exacta incluso en vista continental agrupada.
+    // Seleccionar CUALQUIER ejército visible (LOD 0..4): cada ejército se
+    // representa como punto individual, así que la detección de golpeo es
+    // idéntica en todos los LODs (caja generosa alrededor del punto).
     std::uint32_t clicked_army = engine::military::kInvalidMilitaryId;
     const bool multi_mod = app.ctrl_held || app.shift_held;
     if (app.filter_armies) {
         const auto sim_now = app.sim.current_time();
-        const engine::runtime::LodLevel cur_lod = engine::runtime::lod_for_zoom(app.camera.zoom());
-        if (cur_lod == engine::runtime::LodLevel::Lod4_Continental) {
-            rebuild_lod4_clusters(app, sim_now);
-            const engine::runtime::ContinentalArmyCluster* best_cl = nullptr;
-            int best_d2 = 20 * 20;
-            for (const auto& cl : app.lod4_clusters) {
-                if (lx >= cl.center_x - 11 && lx <= cl.center_x + 28 &&
-                    ly >= cl.center_y - 11 && ly <= cl.center_y + 13) {
-                    const int dx = lx - cl.center_x;
-                    const int dy = ly - cl.center_y;
-                    const int d2 = dx * dx + dy * dy;
-                    if (d2 <= best_d2 || best_cl == nullptr) {
-                        best_d2 = d2;
-                        best_cl = &cl;
-                    }
-                }
+        std::vector<int> prov_slot(app.world.provinces.size(), 0);
+        std::vector<int> naval_slot(app.mil.naval_graph().nodes().size(), 0);
+        int best_d2 = 18 * 18;
+        for (const auto& a : app.mil.armies()) {
+            if (!a.is_alive()) continue;
+            if (!is_army_visible_to_player(app, a)) continue;
+            if (a.domain != engine::military::UnitDomain::Naval &&
+                a.location_province >= app.world.provinces.size()) {
+                continue;
             }
-            if (best_cl != nullptr && !best_cl->army_ids.empty()) {
-                if (best_cl->army_ids.size() == 1U) {
-                    clicked_army = best_cl->army_ids[0];
-                } else if (best_cl->owner_nation == active_player_nation(app) || is_devtools_enabled() || app.spectator_mode) {
-                    app.multi_sel_provs.clear();
-                    if (!multi_mod) {
-                        app.multi_sel_armies.clear();
-                    } else if (app.ctx_focus_army && app.multi_sel_armies.empty() &&
-                               app.selected_army_id != engine::military::kInvalidMilitaryId) {
-                        if (const auto* prev = app.mil.find_army(app.selected_army_id)) {
-                            if (prev->is_alive() &&
-                                (prev->owner_nation == active_player_nation(app) || is_devtools_enabled() || app.spectator_mode)) {
-                                app.multi_sel_armies.push_back(prev->id);
-                            }
-                        }
-                    }
-                    for (std::uint32_t aid : best_cl->army_ids) {
-                        if (std::find(app.multi_sel_armies.begin(), app.multi_sel_armies.end(), aid) ==
-                            app.multi_sel_armies.end()) {
-                            app.multi_sel_armies.push_back(aid);
-                        }
-                    }
-                    app.selected_army_id = best_cl->army_ids[0];
-                    app.ctx_focus_army = !app.multi_sel_armies.empty();
-                    app.selected_nation = (is_devtools_enabled() || app.spectator_mode) ? best_cl->owner_nation : app.player_nation_id;
-                    if (app.spectator_mode) app.spectator_panel_open = true;
-                    if (app.render_opts.selected_province != engine::world::kNoProvince) {
-                        app.render_opts.selected_province = engine::world::kNoProvince;
-                        app.map_dirty = true;
-                    }
-                    app.feedback.play_sound(engine::runtime::AudioEventKind::Select);
-                    return;
-                } else {
-                    clicked_army = best_cl->army_ids[0];
-                }
-            }
-        } else {
-            std::vector<int> prov_slot(app.world.provinces.size(), 0);
-            std::vector<int> naval_slot(app.mil.naval_graph().nodes().size(), 0);
-            int best_d2 = 18 * 18;
-            for (const auto& a : app.mil.armies()) {
-                if (!a.is_alive()) continue;
-                if (!is_army_visible_to_player(app, a)) continue;
-                if (a.domain != engine::military::UnitDomain::Naval &&
-                    a.location_province >= app.world.provinces.size()) {
-                    continue;
-                }
-                int px = 0;
-                int py = 0;
-                compute_army_screen_pos(app, a, prov_slot, naval_slot, sim_now, px, py);
-                // Caja generosa sobre ficha 24x24 y etiqueta de cantidad
-                if (lx >= px - 2 && lx <= px + 36 && ly >= py - 2 && ly <= py + 26) {
-                    const int cx_a = px + 12;
-                    const int cy_a = py + 12;
-                    const int d2 = (lx - cx_a) * (lx - cx_a) + (ly - cy_a) * (ly - cy_a);
-                    if (d2 <= best_d2 || clicked_army == engine::military::kInvalidMilitaryId) {
-                        best_d2 = d2;
-                        clicked_army = a.id;
-                    }
+            int px = 0;
+            int py = 0;
+            compute_army_screen_pos(app, a, prov_slot, naval_slot, sim_now, px, py);
+            // Caja generosa sobre el punto (y su área de márgen)
+            if (lx >= px - 6 && lx <= px + 12 && ly >= py - 6 && ly <= py + 12) {
+                const int d2 = (lx - px) * (lx - px) + (ly - py) * (ly - py);
+                if (d2 <= best_d2 || clicked_army == engine::military::kInvalidMilitaryId) {
+                    best_d2 = d2;
+                    clicked_army = a.id;
                 }
             }
         }
@@ -7964,40 +7906,23 @@ void poll_events(IronFrontApp& app) noexcept {
                         std::size_t newly_added = 0U;
                         if (app.filter_armies) {
                             const auto sim_now = app.sim.current_time();
-                            const engine::runtime::LodLevel cur_lod = engine::runtime::lod_for_zoom(app.camera.zoom());
-                            if (cur_lod == engine::runtime::LodLevel::Lod4_Continental) {
-                                rebuild_lod4_clusters(app, sim_now);
-                                for (const auto& cl : app.lod4_clusters) {
-                                    if (cl.owner_nation != pnat && !is_devtools_enabled()) continue;
-                                    if (engine::runtime::marker_captured_by_lasso(cl.center_x, cl.center_y, poly, 9)) {
-                                        for (std::uint32_t aid : cl.army_ids) {
-                                            if (std::find(app.multi_sel_armies.begin(), app.multi_sel_armies.end(), aid) ==
-                                                app.multi_sel_armies.end()) {
-                                                app.multi_sel_armies.push_back(aid);
-                                                ++newly_added;
-                                            }
-                                        }
-                                    }
+                            std::vector<int> prov_slot(app.world.provinces.size(), 0);
+                            std::vector<int> naval_slot(app.mil.naval_graph().nodes().size(), 0);
+                            for (const auto& a : app.mil.armies()) {
+                                if (!a.is_alive()) continue;
+                                if (a.owner_nation != pnat && !is_devtools_enabled()) continue;
+                                if (a.domain != engine::military::UnitDomain::Naval &&
+                                    a.location_province >= app.world.provinces.size()) {
+                                    continue;
                                 }
-                            } else {
-                                std::vector<int> prov_slot(app.world.provinces.size(), 0);
-                                std::vector<int> naval_slot(app.mil.naval_graph().nodes().size(), 0);
-                                for (const auto& a : app.mil.armies()) {
-                                    if (!a.is_alive()) continue;
-                                    if (a.owner_nation != pnat && !is_devtools_enabled()) continue;
-                                    if (a.domain != engine::military::UnitDomain::Naval &&
-                                        a.location_province >= app.world.provinces.size()) {
-                                        continue;
-                                    }
-                                    int px = 0;
-                                    int py = 0;
-                                    compute_army_screen_pos(app, a, prov_slot, naval_slot, sim_now, px, py);
-                                    if (engine::runtime::marker_captured_by_lasso(px + 12, py + 12, poly, 7)) {
-                                        if (std::find(app.multi_sel_armies.begin(), app.multi_sel_armies.end(), a.id) ==
-                                            app.multi_sel_armies.end()) {
-                                            app.multi_sel_armies.push_back(a.id);
-                                            ++newly_added;
-                                        }
+                                int px = 0;
+                                int py = 0;
+                                compute_army_screen_pos(app, a, prov_slot, naval_slot, sim_now, px, py);
+                                if (engine::runtime::marker_captured_by_lasso(px, py, poly, 7)) {
+                                    if (std::find(app.multi_sel_armies.begin(), app.multi_sel_armies.end(), a.id) ==
+                                        app.multi_sel_armies.end()) {
+                                        app.multi_sel_armies.push_back(a.id);
+                                        ++newly_added;
                                     }
                                 }
                             }
@@ -8527,6 +8452,69 @@ void batch_strategic_badge(IronFrontApp& app, engine::military::UnitType type,
     batch_push_icon(app, type, ix, iy, Color{244, 236, 214, 255}, icon_scale);
 }
 
+/// LOD4 (Continental): cada ejército individual se dibuja como un PUNTO coloreado
+/// por relación diplomática con la facción seleccionada: blanco (propia), verde
+/// (aliado), rojo (enemigo), gris (neutral). Se usan puntos en vez de clústeres
+/// para representar todos los ejércitos con un gasto gráfico mínimo, actualizados
+/// en tiempo real en cada frame.
+void draw_lod4_army_points(
+    IronFrontApp& app,
+    int ox,
+    int oy,
+    engine::simulation::WorldTime sim_now) noexcept {
+    using engine::graphics::Color;
+    if (app.renderer == nullptr) return;
+    const std::uint8_t pnat = active_player_nation(app);
+    const auto& dip = app.ai.diplomacy();
+    const auto* player_col = app.victory.nation_coalition(pnat);
+
+    app.scratch_prov_slot.assign(app.world.provinces.size(), 0);
+    app.scratch_naval_slot.assign(app.mil.naval_graph().nodes().size(), 0);
+    auto& prov_slot = app.scratch_prov_slot;
+    auto& naval_slot = app.scratch_naval_slot;
+
+    for (const auto& a : app.mil.armies()) {
+        if (!a.is_alive()) continue;
+        bool identified = false;
+        if (!is_army_visible_to_player(app, a, &identified)) continue;
+        if (a.domain != engine::military::UnitDomain::Naval &&
+            a.location_province >= app.world.provinces.size()) {
+            continue;
+        }
+        int px = 0;
+        int py = 0;
+        compute_army_screen_pos(app, a, prov_slot, naval_slot, sim_now, px, py);
+        // Frustum culling rápido en pantalla.
+        if (px < -8 || px > kLogicalWidth + 8 ||
+            py < kTopBarHeight - 8 || py > kTopBarHeight + kMapViewHeight + 8) {
+            continue;
+        }
+        // Relación diplomática -> color del punto.
+        const bool is_own = (a.owner_nation == pnat);
+        const auto* army_col = (!is_own) ? app.victory.nation_coalition(a.owner_nation) : nullptr;
+        const bool is_ally = !is_own && (
+            dip.are_allied(pnat, a.owner_nation) ||
+            dip.shares_vision(pnat, a.owner_nation) ||
+            (player_col != nullptr && player_col == army_col));
+        const bool is_enemy = !is_own && !is_ally && dip.is_at_war(pnat, a.owner_nation);
+        Color dot;
+        if (is_own) {
+            dot = Color{255, 255, 255, 255};        // Propia (facción seleccionada)
+        } else if (is_ally) {
+            dot = Color{92, 214, 130, 255};         // Aliado
+        } else if (is_enemy) {
+            dot = Color{242, 118, 107, 255};        // Enemigo
+        } else {
+            dot = Color{124, 138, 148, 255};        // Neutral
+        }
+        const int dx = ox + px - 2;
+        const int dy = oy + py - 2;
+        app.unit_batch.push_rect(static_cast<float>(dx), static_cast<float>(dy),
+                                 4.0f, 4.0f, dot);
+    }
+    app.unit_batch.flush(app.renderer);
+}
+
 /// Pasada única de visibles por fotograma. La reserva de etiquetas necesita el
 /// slot histórico (sin filtrar niebla) y el dibujo el suyo (filtrado): se
 /// calculan ambos contadores en el mismo recorrido y se comparten los resultados.
@@ -8534,7 +8522,7 @@ void build_army_placements(IronFrontApp& app) noexcept {
     app.scratch_placements.clear();
     app.placements_frame = app.frame_index;
     if (engine::runtime::lod_for_zoom(app.camera.zoom()) == engine::runtime::LodLevel::Lod4_Continental) {
-        return; // en continental se dibujan clústeres, no ejércitos individuales
+        return; // en continental los ejércitos son puntos simples, sin ficha ni reserva de etiquetas
     }
     const auto sim_now = app.sim.current_time();
     const engine::graphics::RectF vis_world = app.camera.visible_world_rect();
@@ -8710,9 +8698,8 @@ void render_real_map_overlays(IronFrontApp& app, int ox, int oy) noexcept {
     // 1. PRIORIDAD MÁXIMA: Reservar fichas de ejércitos, globos y escudos de generales ANTES que recursos/etiquetas
     if (app.filter_armies) {
         if (cur_lod == engine::runtime::LodLevel::Lod4_Continental) {
-            for (const auto& cl : app.lod4_clusters) {
-                placed_labels.push_back(SDL_Rect{ox + cl.center_x - 12, oy + cl.center_y - 12, 38, 24});
-            }
+            // En continental los ejércitos son puntos de 4x4 sin etiqueta de
+            // cantidad, así que no hay nada que reservar aquí.
         } else {
             // Pasada única compartida con el dibujo de ejércitos (build_army_placements):
             // aquí solo se reservan los rectángulos con el slot histórico de reserva.
@@ -10703,11 +10690,11 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
         }
     }
 
-    // LOD4 limpio: clústeres continentales. Bug preexistente corregido aquí: la
-    // sección 3 (con su branch LOD4) vive dentro del bloque `if (!is_lod4_clean)`
-    // siguiente, así que nunca se ejecutaba y a zoom mínimo no se veía ninguna
-    // unidad. Se dibujan antes del bloque conservando el resto del LOD4 limpio
-    // (solo etiquetas de países + clústeres), con el mismo batcher que el resto.
+    // LOD4 limpio: cada ejército individual se dibuja como PUNTO coloreado por
+    // relación diplomática (blanco propia, verde aliado, rojo enemigo, gris
+    // neutral). Los clústeres continentales ya no se usan: así se representan
+    // todos los ejércitos con un gasto gráfico mínimo, actualizados en tiempo
+    // real en cada frame.
     if (is_lod4_clean && app->filter_armies) {
         if (!app->unit_sprite_atlas.ready() && app->renderer != nullptr && !app->world.nations.empty()) {
             rebuild_unit_sprite_atlas(*app);
@@ -10716,51 +10703,7 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                                       app->micro_badge_atlas.mini_flag_texture(),
                                       app->micro_badge_atlas.unit_icon_texture(),
                                       app->micro_badge_atlas.glyph_texture());
-        for (const auto& cl : app->lod4_clusters) {
-            if (cl.center_x < -40 || cl.center_x > kLogicalWidth + 40 ||
-                cl.center_y < kTopBarHeight - 40 || cl.center_y > kTopBarHeight + kMapViewHeight + 40) {
-                continue;
-            }
-            Color nat_col{96, 128, 160, 255};
-            if (cl.owner_nation < app->world.nations.size()) {
-                nat_col = app->world.nations[cl.owner_nation].color;
-            }
-            const bool is_cluster = (cl.army_ids.size() > 1U);
-            const int box_sz = is_cluster ? 18 : 16;
-            const int bx = ox + cl.center_x - box_sz / 2;
-            const int by = oy + cl.center_y - box_sz / 2;
-            if (is_cluster) {
-                app->unit_batch.push_rect(static_cast<float>(bx + 2), static_cast<float>(by + 2),
-                                          static_cast<float>(box_sz), static_cast<float>(box_sz),
-                                          Color{14, 18, 22, 220});
-            }
-            batch_strategic_badge(*app, cl.strongest_type, nat_col, bx, by, box_sz,
-                                  cl.any_selected, cl.any_forced_march, is_cluster);
-            if (cl.any_combat) {
-                app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
-                                          3.0f, 3.0f, Color{240, 74, 62, 255});
-            } else if (cl.any_forced_march) {
-                app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
-                                          3.0f, 3.0f, Color{248, 194, 68, 255});
-            } else if (cl.any_moving) {
-                app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
-                                          3.0f, 3.0f, Color{108, 212, 240, 255});
-            }
-            char qbuf[24];
-            if (cl.total_embarked > 0) {
-                std::snprintf(qbuf, sizeof(qbuf), "%d+%d", cl.total_units, cl.total_embarked);
-            } else {
-                std::snprintf(qbuf, sizeof(qbuf), "%d", cl.total_units);
-            }
-            const int qw = static_cast<int>(std::strlen(qbuf)) * 6 + 3;
-            app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 1),
-                                      static_cast<float>(by + box_sz - 9),
-                                      static_cast<float>(qw), 9.0f,
-                                      cl.any_selected ? Color{44, 38, 20, 225} : Color{16, 20, 26, 205});
-            batch_push_text(*app, bx + box_sz + 1, by + box_sz - 8, qbuf,
-                            cl.any_selected ? kTextBrass : kTextCream, 1);
-        }
-        app->unit_batch.flush(app->renderer);
+        draw_lod4_army_points(*app, ox, oy, app->sim.current_time());
     }
 
     // Renderizado minimalista pixel art de rutas activas, vista previa y ejércitos (oculto en LOD4 limpio).
@@ -11771,50 +11714,9 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
                                       app->micro_badge_atlas.unit_icon_texture(),
                                       app->micro_badge_atlas.glyph_texture());
         if (cur_lod == engine::runtime::LodLevel::Lod4_Continental) {
-            for (const auto& cl : app->lod4_clusters) {
-                if (cl.center_x < -40 || cl.center_x > kLogicalWidth + 40 ||
-                    cl.center_y < kTopBarHeight - 40 || cl.center_y > kTopBarHeight + kMapViewHeight + 40) {
-                    continue;
-                }
-                Color nat_col{96, 128, 160, 255};
-                if (cl.owner_nation < app->world.nations.size()) {
-                    nat_col = app->world.nations[cl.owner_nation].color;
-                }
-                const bool is_cluster = (cl.army_ids.size() > 1U);
-                const int box_sz = is_cluster ? 18 : 16;
-                const int bx = ox + cl.center_x - box_sz / 2;
-                const int by = oy + cl.center_y - box_sz / 2;
-                if (is_cluster) {
-                    app->unit_batch.push_rect(static_cast<float>(bx + 2), static_cast<float>(by + 2),
-                                              static_cast<float>(box_sz), static_cast<float>(box_sz),
-                                              Color{14, 18, 22, 220});
-                }
-                batch_strategic_badge(*app, cl.strongest_type, nat_col, bx, by, box_sz,
-                                      cl.any_selected, cl.any_forced_march, is_cluster);
-                if (cl.any_combat) {
-                    app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
-                                              3.0f, 3.0f, Color{240, 74, 62, 255});
-                } else if (cl.any_forced_march) {
-                    app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
-                                              3.0f, 3.0f, Color{248, 194, 68, 255});
-                } else if (cl.any_moving) {
-                    app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 4), static_cast<float>(by + 1),
-                                              3.0f, 3.0f, Color{108, 212, 240, 255});
-                }
-                char qbuf[24];
-                if (cl.total_embarked > 0) {
-                    std::snprintf(qbuf, sizeof(qbuf), "%d+%d", cl.total_units, cl.total_embarked);
-                } else {
-                    std::snprintf(qbuf, sizeof(qbuf), "%d", cl.total_units);
-                }
-                const int qw = static_cast<int>(std::strlen(qbuf)) * 6 + 3;
-                app->unit_batch.push_rect(static_cast<float>(bx + box_sz - 1),
-                                          static_cast<float>(by + box_sz - 9),
-                                          static_cast<float>(qw), 9.0f,
-                                          cl.any_selected ? Color{44, 38, 20, 225} : Color{16, 20, 26, 205});
-                batch_push_text(*app, bx + box_sz + 1, by + box_sz - 8, qbuf,
-                                cl.any_selected ? kTextBrass : kTextCream, 1);
-            }
+            // Cada ejército individual como PUNTO coloreado (blanco propia,
+            // verde aliado, rojo enemigo, gris neutral). Sin clústeres.
+            draw_lod4_army_points(*app, ox, oy, app->sim.current_time());
         } else {
         // Pasada única de visibles (compartida con la reserva de etiquetas);
         // las coordenadas guardadas son relativas al viewport del mapa.
@@ -12254,37 +12156,24 @@ bool on_update(double delta_seconds, void* user_data) noexcept {
             int captured_units = 0;
             if (app->filter_armies) {
                 const std::uint8_t pnat = active_player_nation(*app);
-                if (cur_lod == engine::runtime::LodLevel::Lod4_Continental) {
-                    for (const auto& cl : app->lod4_clusters) {
-                        if (cl.owner_nation != pnat && !is_devtools_enabled()) continue;
-                        if (engine::runtime::marker_captured_by_lasso(cl.center_x, cl.center_y, poly, 9)) {
-                            captured_armies += static_cast<int>(cl.army_ids.size());
-                            captured_units += cl.total_units;
-                            set_color(app->renderer, Color{248, 224, 134, 235});
-                            const SDL_Rect hi_rc{ox + cl.center_x - 10, oy + cl.center_y - 10, 20, 20};
-                            SDL_RenderDrawRect(app->renderer, &hi_rc);
-                        }
+                std::vector<int> prov_slot(app->world.provinces.size(), 0);
+                std::vector<int> naval_slot(app->mil.naval_graph().nodes().size(), 0);
+                for (const auto& a : app->mil.armies()) {
+                    if (!a.is_alive()) continue;
+                    if (a.owner_nation != pnat && !is_devtools_enabled()) continue;
+                    if (a.domain != engine::military::UnitDomain::Naval &&
+                        a.location_province >= app->world.provinces.size()) {
+                        continue;
                     }
-                } else {
-                    std::vector<int> prov_slot(app->world.provinces.size(), 0);
-                    std::vector<int> naval_slot(app->mil.naval_graph().nodes().size(), 0);
-                    for (const auto& a : app->mil.armies()) {
-                        if (!a.is_alive()) continue;
-                        if (a.owner_nation != pnat && !is_devtools_enabled()) continue;
-                        if (a.domain != engine::military::UnitDomain::Naval &&
-                            a.location_province >= app->world.provinces.size()) {
-                            continue;
-                        }
-                        int px = 0;
-                        int py = 0;
-                        compute_army_screen_pos(*app, a, prov_slot, naval_slot, sim_now, px, py);
-                        if (engine::runtime::marker_captured_by_lasso(px + 12, py + 12, poly, 7)) {
-                            ++captured_armies;
-                            captured_units += a.total_quantity();
-                            set_color(app->renderer, Color{248, 224, 134, 235});
-                            const SDL_Rect hi_rc{ox + px - 2, oy + py - 2, 28, 28};
-                            SDL_RenderDrawRect(app->renderer, &hi_rc);
-                        }
+                    int px = 0;
+                    int py = 0;
+                    compute_army_screen_pos(*app, a, prov_slot, naval_slot, sim_now, px, py);
+                    if (engine::runtime::marker_captured_by_lasso(px, py, poly, 7)) {
+                        ++captured_armies;
+                        captured_units += a.total_quantity();
+                        set_color(app->renderer, Color{248, 224, 134, 235});
+                        const SDL_Rect hi_rc{ox + px - 2, oy + py - 2, 9, 9};
+                        SDL_RenderDrawRect(app->renderer, &hi_rc);
                     }
                 }
             }
