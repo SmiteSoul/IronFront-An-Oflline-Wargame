@@ -6908,15 +6908,6 @@ void DiplomaticAI::execute(
         }
     }
     const std::int32_t own_land_units = count_nation_land_units(ctx);
-    std::int32_t own_naval_units = 0;
-    if (ctx.mil != nullptr) {
-        for (const military::Army& ar : ctx.mil->armies()) {
-            if (ar.is_alive() && ar.owner_nation == ctx.nation_id &&
-                ar.domain == military::UnitDomain::Naval) {
-                own_naval_units += ar.total_quantity();
-            }
-        }
-    }
 
     const std::size_t hist_cnt_all = ctx.diplo->agreement_history_count();
     const std::size_t hist_scan_all = std::min<std::size_t>(hist_cnt_all, 48U);
