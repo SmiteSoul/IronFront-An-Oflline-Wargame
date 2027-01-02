@@ -7270,10 +7270,12 @@ void MilitarySystem::resolve_post_battle_province_control(
     }
 
     // 2. Sin defensores enemigos restantes: capturar la provincia solo en centro de ciudad (no en escaramuza en ruta).
-    const bool avoid_capture = (winner->posture == CombatPosture::Passive && !winner->attack_move);
+    // La postura Pasiva NO impide la captura: su propósito es evitar iniciar combates nuevos,
+    // no negar la ocupación de territorio. Un ejército que gana una batalla captura la
+    // provincia aunque esté en postura Pasiva (recuperación), para que no queden países
+    // sin rematar ni territorio libre sin ocupar por culpa de la morale baja.
     if (!is_road_skirmish &&
         winner->domain == UnitDomain::Land &&
-        !avoid_capture &&
         province_id < world_->provinces.size() &&
         are_nations_hostile(winner->owner_nation, world_->provinces[province_id].nation_id)) {
         occupy_province(province_id, winner->owner_nation, winner->id, battle_id, now);
@@ -7962,10 +7964,13 @@ void MilitarySystem::handle_move_arrive(
         return;
     }
 
-    // Si es fuerza terrestre y alcanzó el centro de una ciudad enemiga sin defensores, ocupar territorio.
+    // Si es fuerza terrestre y alcanzó el centro de una ciudad enemiga SIN defensores presentes, ocupar territorio.
+    // La postura Pasiva NO impide la captura al llegar: solo evita INICIAR combates nuevos.
+    // Si la provincia está vacía (enemy_id == kInvalidMilitaryId), un ejército Pasivo debe ocuparla
+    // (es territorio libre sin tomar); si hay un enemigo en el punto, no captura ni pelea (Pasiva).
     if (army->domain == UnitDomain::Land &&
         near_city_center &&
-        !avoid_engagement &&
+        enemy_id == kInvalidMilitaryId &&
         are_nations_hostile(army->owner_nation, world_->provinces[final_pid].nation_id) &&
         army->state != OperationalState::Retreating) {
         occupy_province(final_pid, army->owner_nation, army->id, kInvalidMilitaryId, now);
