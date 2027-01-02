@@ -69,10 +69,14 @@ struct NationSetupOverride {
 struct ScenarioSetupConfig {
     ScenarioPresetMode mode = ScenarioPresetMode::HistoricalDefault1908;
     std::array<NationSetupOverride, kMaxPoliticalNations> overrides = {};
+    /// Si true, la IA de cada nación recibe una personalidad elegida al azar del
+    /// pool de 7 tipos, sustituyendo por completo los defaults del escenario.
+    bool randomize_personalities = false;
 
     void reset_all() noexcept {
         mode = ScenarioPresetMode::HistoricalDefault1908;
         overrides = {};
+        randomize_personalities = false;
     }
 
     void reset_nation(std::uint8_t nation_id) noexcept {
