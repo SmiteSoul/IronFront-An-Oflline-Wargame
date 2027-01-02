@@ -454,7 +454,7 @@ core::Error MilitarySystem::initialize(
                 spawn_units_direct(nid, coast_pid, UnitType::Cruiser, 1, &fleet_id, name_buf);
                 if (fleet_id != kInvalidMilitaryId) {
                     std::uint32_t trp_id = kInvalidMilitaryId;
-                    spawn_units_direct(nid, coast_pid, UnitType::Submarine, 1, &trp_id);
+                    spawn_units_direct(nid, coast_pid, (ni % 2U == 0U) ? UnitType::Transport : UnitType::Submarine, 1, &trp_id);
                     if (trp_id != kInvalidMilitaryId) merge_armies(fleet_id, trp_id);
                 }
             }
@@ -593,11 +593,6 @@ core::Error MilitarySystem::order_unit_production(
     }
     if (quantity <= 0 || nation_id >= world_->nations.size() || province_id >= world_->provinces.size()) {
         return core::Error::make(core::ErrorCode::InvalidArgument, "Parámetros de producción inválidos");
-    }
-    if (type == UnitType::Transport) {
-        set_status_message("Los barcos de transporte no se producen; aparecen al embarcar tropas por mar.");
-        return core::Error::make(core::ErrorCode::InvalidState,
-                                 "Los barcos de transporte no se fabrican manualmente; se crean automáticamente al embarcar tropas por mar");
     }
     const world::Province& prov = world_->provinces[province_id];
     if (prov.nation_id != nation_id) {
@@ -1015,10 +1010,6 @@ core::Error MilitarySystem::split_army_batch(
         src->amphibious_state == AmphibiousState::PreparingLanding) {
         return core::Error::make(core::ErrorCode::InvalidState, "Cancele la operación anfibia antes de dividir");
     }
-    if (src->is_auto_transport) {
-        return core::Error::make(core::ErrorCode::InvalidState,
-                                 "Los convoyes automáticos de embarque no se pueden dividir");
-    }
 
     std::array<std::int32_t, kUnitTypeCount> req_by_type{};
     std::int64_t total_split = 0;
@@ -1243,10 +1234,6 @@ core::Error MilitarySystem::merge_armies(
         src->amphibious_state == AmphibiousState::PreparingLanding) {
         return core::Error::make(core::ErrorCode::InvalidState,
                                  "No se pueden fusionar ejércitos con operación anfibia en curso");
-    }
-    if (dst->is_auto_transport || src->is_auto_transport) {
-        return core::Error::make(core::ErrorCode::InvalidState,
-                                 "Los convoyes automáticos de embarque no se pueden fusionar");
     }
 
     const auto is_mid_transit = [](const Army& a) noexcept -> bool {
@@ -1529,16 +1516,7 @@ void MilitarySystem::compact_destroyed_armies() noexcept {
     if (armies_.empty()) return;
     armies_.erase(
         std::remove_if(armies_.begin(), armies_.end(),
-                       [](const Army& a) {
-                           if (a.state != OperationalState::Destroyed) return false;
-                           // No eliminar ejércitos terrestres embarcados: mantienen su ID para desembarcar.
-                           if (a.amphibious_state == AmphibiousState::Embarked ||
-                               a.amphibious_state == AmphibiousState::PreparingEmbark ||
-                               a.amphibious_state == AmphibiousState::Landing) {
-                               return false;
-                           }
-                           return true;
-                       }),
+                       [](const Army& a) { return a.state == OperationalState::Destroyed; }),
         armies_.end());
 }
 
@@ -8650,16 +8628,12 @@ void MilitarySystem::eliminate_defeated_nation(
             rec.disbanded_land_units += armies_[i].total_quantity();
             ++rec.disbanded_land_armies;
             destroy_army(aid);
-        } else if (armies_[i].is_auto_transport) {
-            destroy_army(aid);
         } else if (player_takes_spoils) {
             const Army& frozen = armies_[i];
-            std::int32_t captured_groups = 0;
             for (const UnitGroup& g : frozen.units) {
-                if (g.quantity <= 0 || g.hp_total <= 0 || g.type == UnitType::Transport) {
+                if (g.quantity <= 0 || g.hp_total <= 0) {
                     continue;
                 }
-                ++captured_groups;
                 const UnitDefinition& udef = unit_def(config_, g.type);
                 const std::int32_t qty = g.quantity;
                 const std::int32_t base_hp = std::max<std::int32_t>(1, g.hp_total / qty);
@@ -8688,14 +8662,10 @@ void MilitarySystem::eliminate_defeated_nation(
                     rec.spoils.push_back(sp);
                 }
             }
-            if (captured_groups == 0) {
-                destroy_army(aid);
-            } else {
-                armies_[i].awaiting_spoil_decision = true;
-                armies_[i].active_battle_id = kInvalidMilitaryId;
-                armies_[i].state = OperationalState::Active;
-                handle_general_on_army_lost(armies_[i], now);
-            }
+            armies_[i].awaiting_spoil_decision = true;
+            armies_[i].active_battle_id = kInvalidMilitaryId;
+            armies_[i].state = OperationalState::Active;
+            handle_general_on_army_lost(armies_[i], now);
         } else {
             destroy_army(aid);
         }

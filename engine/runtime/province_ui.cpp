@@ -3,7 +3,6 @@
 #include <SDL.h>
 
 #include <algorithm>
-#include <array>
 #include <cstdio>
 #include <cstring>
 
@@ -60,21 +59,6 @@ void toggle_multi_select(ProvinceUiState& ui, std::uint16_t pid) noexcept {
     }
     ui.multi_selected.push_back(pid);
 }
-
-constexpr std::array<military::UnitType, 12> kCityRecruitableUnits = {{
-    military::UnitType::Infantry,
-    military::UnitType::Cavalry,
-    military::UnitType::Artillery,
-    military::UnitType::ArmoredCar,
-    military::UnitType::Tank,
-    military::UnitType::Submarine,
-    military::UnitType::Cruiser,
-    military::UnitType::Battleship,
-    military::UnitType::Fighter,
-    military::UnitType::Bomber,
-    military::UnitType::RailroadGun,
-    military::UnitType::ObservationBalloon
-}};
 
 struct UiRect {
     int x = 0;
@@ -953,10 +937,10 @@ void handle_province_ui_click(
             const int start_i = ui.mil_recruit_page * per_pg;
             for (int r = 0; r < per_pg; ++r) {
                 const int uidx = start_i + r;
-                if (uidx < 0 || uidx >= static_cast<int>(kCityRecruitableUnits.size())) break;
+                if (uidx >= static_cast<int>(military::kUnitTypeCount)) break;
                 const int ry = 212 + r * 62;
                 if (in_rect(lx, ly, UiRect{182, ry + 34, 62, 16})) {
-                    const auto ut = kCityRecruitableUnits[static_cast<std::size_t>(uidx)];
+                    const auto ut = static_cast<military::UnitType>(uidx);
                     const auto err = ctx.mil->order_unit_production(player_nat, pid, ut, 1);
                     set_feedback(ctx.mil->last_status_message(), !err.is_ok());
                     return;
@@ -1588,8 +1572,8 @@ void render_province_ui(
         const int start_i = ui.mil_recruit_page * per_pg;
         for (int r = 0; r < per_pg; ++r) {
             const int uidx = start_i + r;
-            if (uidx < 0 || uidx >= static_cast<int>(kCityRecruitableUnits.size())) break;
-            const auto ut = kCityRecruitableUnits[static_cast<std::size_t>(uidx)];
+            if (uidx >= static_cast<int>(military::kUnitTypeCount)) break;
+            const auto ut = static_cast<military::UnitType>(uidx);
             const auto& udef = military::unit_def(ctx.mil->config(), ut);
             const int ry = 212 + r * 62;
             const SDL_Rect ubox{ox + 8, oy + ry, 240, 56};

@@ -471,7 +471,7 @@ inline const UnitTechRequirement& unit_tech_requirement(military::UnitType t) no
         {military::UnitType::Artillery,  1, false, false, false, false, 6,  "Fábrica Nv 1 + Día 6+"},
         {military::UnitType::ArmoredCar, 2, false, false, false, false, 5,  "Fábrica Nv 2 + Día 5+"},
         {military::UnitType::Tank,       4, false, false, false, false, 12, "Fábrica Nv 4 + Día 12+"},
-        {military::UnitType::Transport,  0, false, false, false, false, 1,  "Automático al cruzar mar (no reclutable)"},
+        {military::UnitType::Transport,  0, false, false, false, false, 1,  "Provincia costera navegable"},
         {military::UnitType::Submarine,  1, false, true,  false, false, 6,  "Puerto + Fábrica Nv 1 + Día 6+"},
         {military::UnitType::Cruiser,    2, false, true,  false, false, 8,  "Puerto + Fábrica Nv 2 + Día 8+"},
         {military::UnitType::Battleship, 3, false, true,  false, false, 14, "Puerto + Fábrica Nv 3 + Día 14+"},
