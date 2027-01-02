@@ -39,6 +39,7 @@ void test_military_passive_army_blocked_by_enemy(TestContext& ctx);
 void test_ai_doctrine_diplomacy_and_fog_of_war(TestContext& ctx);
 void test_ai_twelve_strategic_scenarios(TestContext& ctx);
 void test_ai_random_personalities(TestContext& ctx);
+void test_ai_island_invasion_without_transports(TestContext& ctx);
 void test_diplomacy_advanced_prompt13(TestContext& ctx);
 void test_province_ten_categories_and_building_lifecycle(TestContext& ctx);
 void test_province_chronology_morale_capitals_iso_and_save(TestContext& ctx);
@@ -98,6 +99,7 @@ int main() {
         {"ai.doctrine_diplomacy_and_fog_of_war", engine::tests::test_ai_doctrine_diplomacy_and_fog_of_war},
         {"ai.twelve_strategic_scenarios", engine::tests::test_ai_twelve_strategic_scenarios},
         {"ai.random_personalities", engine::tests::test_ai_random_personalities},
+        {"ai.island_invasion_without_transports", engine::tests::test_ai_island_invasion_without_transports},
         {"ai.diplomacy_advanced_prompt13", engine::tests::test_diplomacy_advanced_prompt13},
         {"province.ten_categories_and_building_lifecycle", engine::tests::test_province_ten_categories_and_building_lifecycle},
         {"province.chronology_morale_capitals_iso_save", engine::tests::test_province_chronology_morale_capitals_iso_and_save},
