@@ -1134,7 +1134,7 @@ void test_military_orders_capabilities_prompt15(TestContext& ctx) {
         CHECK(ctx, bd_off.effective_attack > bd_def.effective_attack);
         CHECK(ctx, bd_off.effective_defense < bd_def.effective_defense);
 
-        // Pasiva evita combatir u ocupar provincia hostil al llegar
+        // Pasiva evita combatir; no captura provincia hostil CON DEFENSORES presentes
         CHECK(ctx, sw.mil.set_combat_posture(a0, military::CombatPosture::Passive).is_ok());
         CHECK(ctx, sw.mil.issue_move_order(a0, p1).is_ok());
         const std::int64_t tlen = sw.mil.find_army(a0)->move_eta_time - sw.mil.find_army(a0)->move_start_time;
@@ -1142,6 +1142,16 @@ void test_military_orders_capabilities_prompt15(TestContext& ctx) {
         CHECK(ctx, sw.mil.find_army(a0)->location_province == p1);
         CHECK(ctx, sw.mil.find_army(a0)->active_battle_id == military::kInvalidMilitaryId);
         CHECK(ctx, sw.world.provinces[p1].nation_id == 1);
+
+        // Pasiva SÍ captura provincia hostil VACÍA (sin defensores): su propósito es evitar
+        // combates, no negar la ocupación. Un país no debe quedar sin rematar por morale baja.
+        CHECK(ctx, sw.mil.set_combat_posture(a0, military::CombatPosture::Passive).is_ok());
+        CHECK(ctx, sw.mil.issue_move_order(a0, p2).is_ok());
+        const std::int64_t tlen_v = sw.mil.find_army(a0)->move_eta_time - sw.mil.find_army(a0)->move_start_time;
+        sw.sim.advance_by_seconds(tlen_v + 300);
+        CHECK(ctx, sw.mil.find_army(a0)->location_province == p2);
+        CHECK(ctx, sw.mil.find_army(a0)->active_battle_id == military::kInvalidMilitaryId);
+        CHECK(ctx, sw.world.provinces[p2].nation_id == 0);
 
         // Postura Pasiva como defensor se retira con umbral de moral más alto (retreat + 18) hacia provincia amiga vecina (p2)
         sw.mil.find_army_mut(a1)->morale = sw.mil.config().retreat_morale_threshold + 10;
